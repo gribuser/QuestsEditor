@@ -13,9 +13,9 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "questseditor",
-        "width": 800,
-        "height": 600
+        "title": "QuestsEditor",
+        "width": 1280,
+        "height": 800
       }
     ],
     "security": {

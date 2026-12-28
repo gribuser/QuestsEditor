@@ -7,16 +7,25 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test": "vitest run"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-fs": "^2.8.0",
-    "@tauri-apps/plugin-opener": "^2"
+    "@tauri-apps/plugin-opener": "^2",
+    "dagre": "^0.8.5",
+    "luaparse": "^0.3.1"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
+    "@types/dagre": "^0.7.54",
+    "@types/luaparse": "^0.2.13",
+    "@types/node": "^26.6.12",
+    "jsdom": "^31.3.0",
     "typescript": "~6.0.3",
-    "vite": "^8.0.16"
+    "vite": "^8.0.16",
+    "vitest": "^5.1.2"
   }
 }
