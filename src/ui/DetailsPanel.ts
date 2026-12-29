@@ -199,6 +199,8 @@ export class DetailsPanelView {
       summaryEl.className = "stage-summary";
       const summaryTitleLine = document.createElement("div");
       summaryTitleLine.className = "stage-summary-title";
+      const summaryTokensWrap = document.createElement("span");
+      summaryTokensWrap.className = "stage-summary-tokens-wrap";
       const summaryTokensEl = document.createElement("span");
       summaryTokensEl.className = "stage-summary-tokens";
       const summaryCountsEl = document.createElement("span");
@@ -206,7 +208,8 @@ export class DetailsPanelView {
       const rowSpan = document.createElement("span");
       rowSpan.className = "stage-summary-num";
       rowSpan.textContent = rowNumber + ". ";
-      summaryTitleLine.append(rowSpan, summaryTokensEl, summaryCountsEl);
+      summaryTokensWrap.append(rowSpan, summaryTokensEl);
+      summaryTitleLine.append(summaryTokensWrap, summaryCountsEl);
 
       const previewEl = document.createElement("div");
       previewEl.className = "stage-summary-preview";
@@ -228,7 +231,7 @@ export class DetailsPanelView {
           }
         }
         summaryTokensEl.textContent = toks.join(", ");
-        summaryCountsEl.textContent = ` (R ${presentReps.length}, S ${drafts.length})`;
+        summaryCountsEl.textContent = `(R ${presentReps.length}, S ${drafts.length})`;
 
         const hintToken = draft.hintPresent ? draft.hintTokenText.trim() : "";
         const hintText = hintToken ? stripMarkupTags(session.getTextForLang("en", hintToken)) : "";

@@ -36,7 +36,7 @@ describe("stage summary counts and closed-state preview", () => {
     const counts = summary.querySelector(".stage-summary-counts")!.textContent;
     const sd0 = session.getStageDrafts(q)[0];
     const presentReps = sd0.dialogue.filter((x) => x.present);
-    expect(counts).toBe(` (R ${presentReps.length}, S ${q.stages.length})`);
+    expect(counts).toBe(`(R ${presentReps.length}, S ${q.stages.length})`);
 
     const lines = summary.querySelectorAll(".stage-summary-preview-line");
     expect(lines.length).toBe(2);
