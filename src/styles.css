@@ -710,13 +710,39 @@ button:hover {
 .stage-details > summary.stage-summary {
   display: list-item;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   cursor: pointer;
   user-select: none;
   padding: 2px 24px 2px 2px;
   font-size: 12.5px;
   color: #c4c9d4;
+}
+
+.stage-summary-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stage-summary-counts {
+  color: #9aa3b2;
+  font-size: 12px;
+}
+
+.stage-summary-preview {
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: #8f98a8;
+}
+
+.stage-summary-preview-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stage-details[open] > summary.stage-summary .stage-summary-preview {
+  display: none;
 }
 
 .stage-details[open] > summary.stage-summary {

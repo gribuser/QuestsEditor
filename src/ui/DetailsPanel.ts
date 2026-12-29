@@ -4,6 +4,7 @@ import type { DraftSession, StageDraftValues } from "../model/draftStore";
 import type { TriggerSectionDraft } from "../triggers/triggerDraft";
 import { showConfirmModal } from "./modal";
 import { triggerStyleFor } from "../model/triggerStyles";
+import { stripMarkupTags } from "../model/questGraph";
 import {
   CATALOG_DATALIST_ID,
   INTERACTION_STAGES,
@@ -196,26 +197,51 @@ export class DetailsPanelView {
       detailsEl.setAttribute("data-sp-key", isAdded ? "added-stage:" + addedIdx : "stage-details:" + stage.index);
       const summaryEl = document.createElement("summary");
       summaryEl.className = "stage-summary";
+      const summaryTitleLine = document.createElement("div");
+      summaryTitleLine.className = "stage-summary-title";
       const summaryTokensEl = document.createElement("span");
       summaryTokensEl.className = "stage-summary-tokens";
+      const summaryCountsEl = document.createElement("span");
+      summaryCountsEl.className = "stage-summary-counts";
       const rowSpan = document.createElement("span");
       rowSpan.className = "stage-summary-num";
       rowSpan.textContent = rowNumber + ". ";
+      summaryTitleLine.append(rowSpan, summaryTokensEl, summaryCountsEl);
 
-      const computeTokensText = () => {
+      const previewEl = document.createElement("div");
+      previewEl.className = "stage-summary-preview";
+      const hintPreviewLine = document.createElement("div");
+      hintPreviewLine.className = "stage-summary-preview-line";
+      const repPreviewLine = document.createElement("div");
+      repPreviewLine.className = "stage-summary-preview-line";
+      previewEl.append(hintPreviewLine, repPreviewLine);
+
+      const updateSummary = () => {
         const toks: string[] = [];
         if (draft.hintPresent && draft.hintTokenText.trim()) {
           toks.push(draft.hintTokenText.trim());
         }
-        for (const rd of draft.dialogue) {
-          if (rd.present && rd.tokenText.trim()) {
+        const presentReps = draft.dialogue.filter((rd) => rd.present);
+        for (const rd of presentReps) {
+          if (rd.tokenText.trim()) {
             toks.push(rd.tokenText.trim());
           }
         }
         summaryTokensEl.textContent = toks.join(", ");
+        summaryCountsEl.textContent = ` (R ${presentReps.length}, S ${drafts.length})`;
+
+        const hintToken = draft.hintPresent ? draft.hintTokenText.trim() : "";
+        const hintText = hintToken ? stripMarkupTags(session.getTextForLang("en", hintToken)) : "";
+        hintPreviewLine.textContent = "Hint: " + hintText;
+        hintPreviewLine.title = hintText;
+        const repTexts = presentReps
+          .map((rd) => stripMarkupTags(session.getTextForLang("en", rd.tokenText.trim())))
+          .filter((s) => s.length > 0);
+        repPreviewLine.textContent = "Replicas: " + repTexts.join(" · ");
+        repPreviewLine.title = repTexts.join("\n");
       };
-      computeTokensText();
-      summaryEl.append(rowSpan, summaryTokensEl);
+      updateSummary();
+      summaryEl.append(summaryTitleLine, previewEl);
 
       const content = document.createElement("div");
       content.className = "stage-content";
@@ -248,13 +274,13 @@ export class DetailsPanelView {
         label.textContent = "Hint";
         labelRow.appendChild(label);
 
-        const hintTa = this.makeCsvTextarea(() => draft.hintTokenText.trim(), 3, session);
+        const hintTa = this.makeCsvTextarea(() => draft.hintTokenText.trim(), 3, session, () => updateSummary());
 
         const tokenInput = this.makeTokenInput(draft.hintTokenText, session, "token:hint:" + quest.id + ":" + stage.index, (val, prev) => {
           session.handleTokenFieldChange(prev, val);
           draft.hintTokenText = val;
           hintTa.value = session.getTextForLang(hintTa.dataset.lang || "en", val.trim());
-          computeTokensText();
+          updateSummary();
           this.onDraftChanged();
         });
         labelRow.appendChild(tokenInput);
@@ -370,6 +396,7 @@ export class DetailsPanelView {
             () => (draft.dialogue[dlgIdx]?.tokenText ?? "").trim(),
             3,
             session,
+            () => updateSummary(),
           );
           dlgTa.value = session.getTextForLang(dlgTa.dataset.lang || "en", d.tokenText.trim());
 
@@ -377,7 +404,7 @@ export class DetailsPanelView {
             session.handleTokenFieldChange(prev, val);
             d.tokenText = val;
             dlgTa.value = session.getTextForLang(dlgTa.dataset.lang || "en", val.trim());
-            computeTokensText();
+            updateSummary();
             this.onDraftChanged();
           });
           labelRow.appendChild(tokenInput);
@@ -1168,7 +1195,12 @@ export class DetailsPanelView {
     this.onDraftChanged();
   }
 
-  private makeCsvTextarea(getToken: () => string, rows: number, session: DraftSession): HTMLTextAreaElement {
+  private makeCsvTextarea(
+    getToken: () => string,
+    rows: number,
+    session: DraftSession,
+    onTextChanged?: () => void,
+  ): HTMLTextAreaElement {
     const ta = document.createElement("textarea");
     ta.className = "details-textarea";
     ta.rows = rows;
@@ -1182,6 +1214,7 @@ export class DetailsPanelView {
         session.checkpointForInput("txt:" + lang + ":" + getToken());
       }
       session.setTextForLang(lang, getToken(), ta.value);
+      onTextChanged?.();
       this.onDraftChanged();
     });
     return ta;
