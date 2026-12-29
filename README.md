@@ -37,3 +37,5 @@ npm run build       # tsc + vite production bundle check
 - Non-table filter values (e.g. `= true` in `TechProgress.Master`) are shown read-only; drop still allowed. Non-table or unedited entries produce zero Lua patches.
 - Validation blocks Save on nonexistent quest names, nonexistent catalog IDs, invalid states/counts, invalid raw Lua expressions, and duplicate event keys in one `Triggers` table.
 - Logic lives in `src/triggers/` (`triggerCatalog.ts`, `triggerDraft.ts`, `triggerPatches.ts`), wired into `DraftSession` minimal patches, `lastSaved` dirty state and Undo/Redo snapshots.
+
+- The trigger section editor (`renderTriggerSectionDraft` in `DetailsPanel.ts`) and section patcher (`buildTriggerSectionLuaPatches` in `src/triggers/triggerPatches.ts`) are shared by branch `StartedOn`/`ProgressOn` and per-stage `ProgressOn` (spoiler below `QuestIcon` in each stage). Open state of stage/spoiler `<details>` blocks is preserved across re-renders.

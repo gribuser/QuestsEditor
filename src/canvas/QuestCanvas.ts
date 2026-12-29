@@ -3,7 +3,7 @@ import { cjsDefault } from "../lib/cjsInterop";
 import { DETAILS_PANEL_ZOOM } from "../settings";
 import { triggerStyleFor } from "../model/triggerStyles";
 import type { QuestTriggerInfo } from "../lua/types";
-import type { QuestCardModel, QuestGraphModel } from "../model/questGraph";
+import { type QuestCardModel, type QuestGraphModel } from "../model/questGraph";
 
 const { graphlib, layout } = cjsDefault(dagreModule);
 
@@ -19,53 +19,58 @@ const CARD_WIDTH = 290;
 export const TAB_WIDTH = 16;
 export const TAB_HEIGHT = 14;
 export const TAB_VGAP = 2;
-export const TRIGGER_GROUP_GAP = TAB_HEIGHT / 2; // half a tab height between StartedOn and ProgressOn groups
 export const TAB_TOP_OFFSET = 6;
+export const TAB_BOTTOM_OFFSET = 6;
 export const TAB_LEFT = -TAB_WIDTH;
+export const TAB_RIGHT = 290; // CARD_WIDTH: right protruding tabs start flush at card's right border
 
 export interface TriggerTabPlacement {
   info: QuestTriggerInfo;
+  left: number;
   top: number;
   centerOffsetY: number;
 }
 
-export function computeTabPlacements(
-  startedTriggers: readonly QuestTriggerInfo[],
-  progressTriggers: readonly QuestTriggerInfo[],
-): { items: TriggerTabPlacement[]; bottom: number } {
+function stripHeightFor(count: number): number {
+  return count > 0 ? count * TAB_HEIGHT + (count - 1) * TAB_VGAP : 0;
+}
+
+export function computeCardTabLayout(
+  node: QuestCardModel,
+): { height: number; items: TriggerTabPlacement[] } {
+  const approxCharsPerLine = 36;
+  const titleLines = node.title ? Math.max(1, Math.ceil(node.title.length / approxCharsPerLine)) : 1;
+  const replicaCount = node.replicas.length;
+  const replicaAreaH = replicaCount === 0 ? 22 : Math.min(replicaCount * 17 + 8, 156);
+  const bodyH = 16 + 20 + 6 + titleLines * 18 + 8 + replicaAreaH + 12;
+
+  const startedStripH = stripHeightFor(node.startedTriggers.length);
+  const progressStripH = stripHeightFor(node.progressTriggers.length);
+  const startedNeeded = startedStripH > 0 ? TAB_TOP_OFFSET + startedStripH + 8 : 0;
+  const progressNeeded = progressStripH > 0 ? progressStripH + TAB_BOTTOM_OFFSET + 16 : 0;
+  const height = Math.max(bodyH, startedNeeded, progressNeeded);
+
   const items: TriggerTabPlacement[] = [];
-  let y = TAB_TOP_OFFSET;
-
-  for (const info of startedTriggers) {
-    items.push({ info, top: y, centerOffsetY: y + TAB_HEIGHT / 2 });
-    y += TAB_HEIGHT + TAB_VGAP;
+  for (let i = 0; i < node.startedTriggers.length; i++) {
+    const info = node.startedTriggers[i];
+    const top = TAB_TOP_OFFSET + i * (TAB_HEIGHT + TAB_VGAP);
+    items.push({ info, left: TAB_LEFT, top, centerOffsetY: top + TAB_HEIGHT / 2 });
   }
 
-  if (progressTriggers.length > 0) {
-    if (startedTriggers.length > 0) {
-      const lastBottom = y - TAB_VGAP;
-      y = lastBottom + TRIGGER_GROUP_GAP;
-    } else {
-      y = TAB_TOP_OFFSET;
-    }
-    for (const info of progressTriggers) {
-      items.push({ info, top: y, centerOffsetY: y + TAB_HEIGHT / 2 });
-      y += TAB_HEIGHT + TAB_VGAP;
+  if (progressStripH > 0) {
+    const startY = height - TAB_BOTTOM_OFFSET - progressStripH;
+    for (let j = 0; j < node.progressTriggers.length; j++) {
+      const info = node.progressTriggers[j];
+      const top = startY + j * (TAB_HEIGHT + TAB_VGAP);
+      items.push({ info, left: TAB_RIGHT, top, centerOffsetY: top + TAB_HEIGHT / 2 });
     }
   }
 
-  const last = items[items.length - 1];
-  const bottom = last ? last.top + TAB_HEIGHT : 0;
-  return { items, bottom };
+  return { height, items };
 }
 
 function cardHeightForNode(node: QuestCardModel): number {
-  const approxCharsPerLine = 36;
-  const titleLines = node.title ? Math.max(1, Math.ceil(node.title.length / approxCharsPerLine)) : 1;
-  const bodyH = 92 + titleLines * 18 + Math.min(node.startedOn.length, 4) * 20;
-  const { bottom } = computeTabPlacements(node.startedTriggers, node.progressTriggers);
-  const stripH = bottom > 0 ? bottom + 10 : 0;
-  return Math.max(bodyH, stripH);
+  return computeCardTabLayout(node).height;
 }
 
 export class QuestCanvasView {
@@ -280,6 +285,37 @@ export class QuestCanvasView {
         : "Save";
   }
 
+  private fillReplicaList(el: HTMLElement, replicas: string[]): void {
+    const box = el.querySelector(".card-replicas") as HTMLElement | null;
+    if (!box) return;
+    box.innerHTML = "";
+    box.onwheel = (e) => {
+      // Let the inner replica scroller scroll without zooming the canvas
+      e.stopPropagation();
+    };
+    if (replicas.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "card-replica-empty";
+      empty.textContent = "(no replicas)";
+      box.appendChild(empty);
+      return;
+    }
+    for (const line of replicas) {
+      const d = document.createElement("div");
+      d.className = "card-replica";
+      d.textContent = line;
+      d.title = line;
+      box.appendChild(d);
+    }
+  }
+
+  updateCardReplicas(id: string, replicas: string[]): void {
+    const el = this.cardEls.get(id);
+    if (el) {
+      this.fillReplicaList(el, replicas);
+    }
+  }
+
   updateCardTitle(id: string, title: string | null, fallbackToken: string | null): void {
     const el = this.cardEls.get(id);
     if (!el) {
@@ -326,34 +362,23 @@ export class QuestCanvasView {
       el.style.width = `${CARD_WIDTH}px`;
 
       const titleText = node.title ?? node.titleToken ?? "(no title)";
-      const linksHtml =
-        node.startedOn.length > 0
-          ? node.startedOn
-              .map(
-                (l) =>
-                  `<div class="card-link" title="StartedOn GameProgress: ${escapeHtml(l.statesSource)}">← ${escapeHtml(
-                    l.target,
-                  )} <span class="link-state">${escapeHtml(l.expectedStates.join(", "))}</span></div>`,
-              )
-              .join("")
-          : `<div class="card-link muted">StartedOn: —</div>`;
-
       el.innerHTML = `
         <span class="dirty-badge" title="Unsaved changes">*</span>
         <div class="card-name">${escapeHtml(node.name)}</div>
         <div class="card-title ${node.title ? "" : "fallback"}">${escapeHtml(titleText)}</div>
-        <div class="card-links">${linksHtml}</div>
+        <div class="card-replicas"></div>
       `;
+      this.fillReplicaList(el, node.replicas);
       el.title = `${node.sourcePath}\nTitle token: ${node.titleToken ?? "none"}`;
 
-      const { items } = computeTabPlacements(node.startedTriggers, node.progressTriggers);
+      const { items } = computeCardTabLayout(node);
       for (const placement of items) {
         const st = triggerStyleFor(placement.info.eventName);
         const tab = document.createElement("div");
-        tab.className = "trigger-tab";
+        tab.className = placement.left > 0 ? "trigger-tab trigger-tab-right" : "trigger-tab";
         tab.dataset.section = placement.info.section;
         tab.dataset.event = placement.info.eventName;
-        tab.style.left = `${TAB_LEFT}px`;
+        tab.style.left = `${placement.left}px`;
         tab.style.top = `${placement.top}px`;
         tab.style.width = `${TAB_WIDTH}px`;
         tab.style.height = `${TAB_HEIGHT}px`;

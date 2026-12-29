@@ -49,6 +49,7 @@ export interface QuestStageInfo {
   index: number;
   table: TableContainerInfo;
   hint: QuestHintInfo | null;
+  progressOnSection: TriggerSectionInfo;
   dialogue: QuestDialogueEntryInfo[] | null;
   dialogueTable: TableContainerInfo | null;
   marker3d: { value: number; valueSpan: SourceSpan; fieldSpan: SourceSpan } | null;

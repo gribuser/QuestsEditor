@@ -26,7 +26,7 @@ import {
   type TriggerSectionDraft,
   validateTriggerSectionDraft,
 } from "../triggers/triggerDraft";
-import { buildQuestTriggerLuaPatches, sectionTriggerDraftDiffersFromInfo } from "../triggers/triggerPatches";
+import { buildQuestTriggerLuaPatches, buildTriggerSectionLuaPatches, sectionTriggerDraftDiffersFromInfo } from "../triggers/triggerPatches";
 
 export type { StageDraftValues };
 
@@ -53,8 +53,9 @@ interface SessionSnapshot {
   sectionTriggerDrafts: Map<string, { StartedOn: TriggerSectionDraft; ProgressOn: TriggerSectionDraft }>;
 }
 
-function defaultStageDrafts(quest: QuestDefinition): StageDraftValues[] {
+function defaultStageDrafts(quest: QuestDefinition, catalogIdx: CatalogIndex): StageDraftValues[] {
   return quest.stages.map((stage) => ({
+    progressOnTrigger: defaultSectionDraftFromInfo(stage.progressOnSection, quest.sourceText, catalogIdx),
     hintPresent: stage.hint != null,
     hintTokenText: stage.hint?.token ?? "",
     dialogue: (stage.dialogue ?? []).map((d, idx) => ({
@@ -76,8 +77,9 @@ function stringSetEqual(a: Set<number>, b: Set<number>): boolean {
   return true;
 }
 
-function stageDraftsEqual(a: StageDraftValues, b: StageDraftValues): boolean {
+function stageDraftsEqual(a: StageDraftValues, b: StageDraftValues, includeProgressOn = true): boolean {
   if (
+    (includeProgressOn && !triggerSectionDraftEqual(a.progressOnTrigger, b.progressOnTrigger)) ||
     a.hintPresent !== b.hintPresent ||
     a.hintTokenText !== b.hintTokenText ||
     a.marker3dText !== b.marker3dText ||
@@ -98,8 +100,8 @@ function stageDraftsEqual(a: StageDraftValues, b: StageDraftValues): boolean {
   return true;
 }
 
-function stageDraftArrayEqual(a: StageDraftValues[], b: StageDraftValues[]): boolean {
-  return a.length === b.length && a.every((d, i) => stageDraftsEqual(d, b[i]));
+function stageDraftArrayEqual(a: StageDraftValues[], b: StageDraftValues[], skipFirstTrigger = false): boolean {
+  return a.length === b.length && a.every((d, i) => stageDraftsEqual(d, b[i], skipFirstTrigger && i === 0 ? false : true));
 }
 
 function sameNumbers(a: readonly number[], b: readonly number[]): boolean {
@@ -246,7 +248,7 @@ export class DraftSession {
 
   private ensureLastSavedFor(quest: QuestDefinition): void {
     if (!this.lastSavedStageDrafts.has(quest.id)) {
-      this.lastSavedStageDrafts.set(quest.id, defaultStageDrafts(quest));
+      this.lastSavedStageDrafts.set(quest.id, defaultStageDrafts(quest, this.catalogIdx));
     }
     if (!this.lastSavedAddedStages.has(quest.id)) {
       this.lastSavedAddedStages.set(quest.id, []);
@@ -265,7 +267,7 @@ export class DraftSession {
   getStageDrafts(quest: QuestDefinition): StageDraftValues[] {
     let drafts = this.stageDrafts.get(quest.id);
     if (!drafts) {
-      drafts = defaultStageDrafts(quest);
+      drafts = defaultStageDrafts(quest, this.catalogIdx);
       this.stageDrafts.set(quest.id, drafts);
     }
     return drafts;
@@ -293,6 +295,7 @@ export class DraftSession {
       iconXText: "",
       iconYText: "",
       riseStateFlagsText: "",
+      progressOnTrigger: defaultSectionDraftFromInfo(makeEmptyStageInfo(0).progressOnSection, "", this.catalogIdx),
     });
   }
 
@@ -304,6 +307,10 @@ export class DraftSession {
   }
 
   removeStage(quest: QuestDefinition, stageIndex: number): void {
+    // First stage cannot be removed: it starts when the quest starts and anchors stage order
+    if (quest.stages[0] && quest.stages[0].index === stageIndex) {
+      return;
+    }
     let set = this.removedStageIndices.get(quest.id);
     if (!set) {
       set = new Set();
@@ -400,6 +407,9 @@ export class DraftSession {
         continue;
       }
       if (isStageDraftDirty(quest.stages[i], drafts[i])) {
+        return true;
+      }
+      if (i !== 0 && sectionTriggerDraftDiffersFromInfo(quest.stages[i].progressOnSection, drafts[i].progressOnTrigger, quest.sourceText, this.catalogIdx)) {
         return true;
       }
     }
@@ -557,7 +567,7 @@ export class DraftSession {
     }
     const curStages = this.getStageDrafts(quest);
     const savedStages = this.lastSavedStageDrafts.get(quest.id)!;
-    if (!stageDraftArrayEqual(curStages, savedStages)) {
+    if (!stageDraftArrayEqual(curStages, savedStages, true)) {
       return true;
     }
     if (this.getTitleTokenDraft(quest) !== this.lastSavedTitleTokens.get(quest.id)) {
@@ -738,6 +748,12 @@ export class DraftSession {
         }
         const label = `${quest.id} → Stages[${stage.index + 1}]`;
         perQuestErrors.push(...validateStageDraft(stage, drafts[i], label).errors);
+        if (i === 0 && drafts[i].dialogue.filter((x) => x.present).length === 0) {
+          perQuestErrors.push(`${quest.id}: First stage must have at least one replica (add a replica to the first stage before saving)`);
+        }
+        if (i !== 0 && sectionTriggerDraftDiffersFromInfo(stage.progressOnSection, drafts[i].progressOnTrigger, file.text, this.catalogIdx)) {
+          perQuestErrors.push(...validateTriggerSectionDraft(label + " → ProgressOn", drafts[i].progressOnTrigger, this.getTriggerValidationContext()));
+        }
       });
       const addedDrafts = this.getAddedStageDrafts(quest);
       addedDrafts.forEach((d, j) => {
@@ -771,7 +787,29 @@ export class DraftSession {
           }
           return;
         }
-        patches.push(...buildStageLuaPatches(stage, drafts[i], file.text, derivedNumParams));
+        if (i === 0) {
+          const stripProgressOnSpan = stage.progressOnSection.sectionTable ? stage.progressOnSection.sectionTable.span : null;
+          patches.push(
+            ...buildStageLuaPatches(
+              stage,
+              drafts[i],
+              file.text,
+              derivedNumParams,
+              [],
+              stripProgressOnSpan ? [stripProgressOnSpan] : [],
+            ),
+          );
+        } else {
+          const stageTrig = buildTriggerSectionLuaPatches(
+            stage.progressOnSection,
+            drafts[i].progressOnTrigger,
+            file.text,
+            this.catalogIdx,
+            stage.table.fieldIndent,
+          );
+          patches.push(...buildStageLuaPatches(stage, drafts[i], file.text, derivedNumParams, stageTrig.insertField ? [stageTrig.insertField] : []));
+          patches.push(...stageTrig.patches);
+        }
         if (flagsChanged && drafts[i].hintPresent) {
           patches.push(...buildNumParamsLuaPatches(stage, derivedNumParams, file.text));
         }
@@ -780,7 +818,7 @@ export class DraftSession {
       if (quest.stagesTable && (stageRemovalPatches.length > 0 || addedDrafts.length > 0)) {
         const lineEnd = file.text.includes("\r\n") ? "\r\n" : "\n";
         const addedStageLua = addedDrafts.map((d) =>
-          formatNewStageTableLua(d, quest.stagesTable!.fieldIndent, lineEnd, derivedNumParams),
+          formatNewStageTableLua(d, quest.stagesTable!.fieldIndent, lineEnd, derivedNumParams, this.catalogIdx),
         );
         patches.push(
           ...combineTablePatches(file.text, quest.stagesTable, [], stageRemovalPatches, addedStageLua),

@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import { loadQuestSourcesFromTauri, type LoadedQuestData } from "./data/loadSources";
-import { buildQuestGraph } from "./model/questGraph";
+import { buildQuestGraph, buildReplicaLines } from "./model/questGraph";
 import { DraftSession } from "./model/draftStore";
 import type { QuestDefinition } from "./lua/types";
 import { QuestCanvasView } from "./canvas/QuestCanvas";
@@ -42,9 +42,22 @@ function syncTitlesAfterHistory(): void {
       continue;
     }
     const token = session.getTitleTokenDraft(q).trim();
-    const titleText = token ? session.getCsvText(token) : null;
+    const titleText = token ? session.getTextForLang("en", token) : null;
     canvas.updateCardTitle(q.id, titleText, token || q.titleToken);
+    canvas.updateCardReplicas(q.id, computeDraftReplicas(q));
   }
+}
+
+function computeDraftReplicas(q: QuestDefinition): string[] {
+  const drafts = session.getStageDrafts(q);
+  const tokens: string[] = [];
+  q.stages.forEach((st, i) => {
+    if (session.isStageRemoved(q, st.index)) return;
+    for (const rd of drafts[i].dialogue) {
+      if (rd.present && rd.tokenText.trim()) tokens.push(rd.tokenText.trim());
+    }
+  });
+  return buildReplicaLines(tokens, (t) => session.getTextForLang("en", t));
 }
 
 function performUndo(): void {
@@ -205,8 +218,9 @@ const details = new DetailsPanelView(
     const selected = findQuestById(canvas.getSelectedId());
     if (selected) {
       const token = session.getTitleTokenDraft(selected).trim();
-      const titleText = token ? session.getCsvText(token) : null;
+      const titleText = token ? session.getTextForLang("en", token) : null;
       canvas.updateCardTitle(selected.id, titleText, token || selected.titleToken);
+      canvas.updateCardReplicas(selected.id, computeDraftReplicas(selected));
     }
   },
   () => quests,

@@ -1,13 +1,21 @@
-import { quoteLuaString } from "../lua/patch";
-import {
-  combineTablePatches,
-  removeTableFieldPatch,
-} from "../lua/fieldPatches";
+import { combineTablePatches, removeTableFieldPatch } from "../lua/fieldPatches";
 import type { QuestDefinition, TextPatch, TriggerSectionInfo } from "../lua/types";
 import type { CatalogIndex } from "./triggerCatalog";
-import { triggerSectionDraftEqual, type TriggerSectionDraft } from "./triggerDraft";
-import { isFilterDraftModified, serializeTriggerValueLua } from "./triggerDraft";
-import { defaultSectionDraftFromInfo } from "./triggerDraft";
+import {
+  defaultSectionDraftFromInfo,
+  isFilterDraftModified,
+  serializeTriggerSectionLua,
+  serializeTriggerValueLua,
+  triggerFilterKeyLua,
+  serializeTriggersSubTableLua,
+  triggerSectionDraftEqual,
+  type TriggerSectionDraft,
+} from "./triggerDraft";
+
+export interface SectionPatchResult {
+  patches: TextPatch[];
+  insertField?: { name: string; valueLua: string };
+}
 
 export function sectionTriggerDraftDiffersFromInfo(
   info: TriggerSectionInfo,
@@ -19,52 +27,113 @@ export function sectionTriggerDraftDiffersFromInfo(
   return !triggerSectionDraftEqual(draft, baseline);
 }
 
-function filterKeyLua(eventName: string): string {
-  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(eventName)) {
-    return `[P2PDOM.GameProgressEvents.${eventName}]`;
-  }
-  return `[${quoteLuaString(eventName)}]`;
-}
-
-function formatTriggersTableLua(
-  filters: ReadonlyArray<{ eventName: string; value: import("./triggerDraft").TriggerValueDraft }>,
-  outerIndent: string,
-  lineEnd: string,
-  catalogIdx: CatalogIndex,
-): string {
-  const present = filters;
-  const innerIndent = outerIndent + "\t";
-  if (present.length === 0) {
-    return "{}";
-  }
-  const entries = present.map((f) => {
-    return `${filterKeyLua(f.eventName)} = ${serializeTriggerValueLua(f.value, catalogIdx)}`;
-  });
-  return `{${lineEnd}${innerIndent}${entries.join(`,${lineEnd}${innerIndent}`)},${lineEnd}${outerIndent}}`;
-}
-
-function formatSectionTableLua(
+/**
+ * Reusable minimal patches for ONE trigger section (branch StartedOn/ProgressOn OR stage ProgressOn).
+ * - When sectionTable exists: returned patches are strictly interior to info.sectionTable (safe to merge with outer parent table patches).
+ * - When sectionTable is missing: returns insertField for caller to insert into parent table via its combineTablePatches pass.
+ */
+export function buildTriggerSectionLuaPatches(
+  info: TriggerSectionInfo,
   draft: TriggerSectionDraft,
-  outerIndent: string,
-  lineEnd: string,
+  fileText: string,
   catalogIdx: CatalogIndex,
-): string {
-  const innerIndent = outerIndent + "\t";
-  const parts: string[] = [];
-  const presentFilters = draft.filters.filter((f) => f.present);
-  if (presentFilters.length > 0) {
-    parts.push(`Triggers = ${formatTriggersTableLua(presentFilters, innerIndent, lineEnd, catalogIdx)}`);
+  parentFieldIndent = "\t\t",
+): SectionPatchResult {
+  if (!sectionTriggerDraftDiffersFromInfo(info, draft, fileText, catalogIdx)) {
+    return { patches: [] };
   }
-  if (draft.delayText.trim()) {
-    parts.push(`Delay = ${draft.delayText.trim()}`);
+
+  if (!info.sectionTable) {
+    const hasContent =
+      draft.filters.some((f) => f.present) ||
+      draft.delayText.trim() !== "" ||
+      draft.checkModeAnd;
+    if (!hasContent) {
+      return { patches: [] };
+    }
+    const lineEnd = fileText.includes("\r\n") ? "\r\n" : "\n";
+    const valueLua = serializeTriggerSectionLua(draft, parentFieldIndent, lineEnd, catalogIdx);
+    return { patches: [], insertField: { name: info.section, valueLua } };
   }
-  if (draft.checkModeAnd) {
-    parts.push("CheckModeAND = true");
+
+  const sectionValuePatches: TextPatch[] = [];
+  const sectionRemovals: TextPatch[] = [];
+  const sectionInserts: string[] = [];
+  let innerTriggersPatches: TextPatch[] = [];
+
+  if (draft.delayText.trim() !== info.delayRaw.trim() || (!info.hasDelay && draft.delayText.trim() !== "")) {
+    const dText = draft.delayText.trim();
+    if (dText !== "") {
+      if (info.hasDelay && info.delayValueSpan) {
+        sectionValuePatches.push({ span: info.delayValueSpan, text: dText });
+      } else {
+        sectionInserts.push(`Delay = ${dText}`);
+      }
+    } else if (info.hasDelay && info.delayFieldSpan) {
+      sectionRemovals.push(removeTableFieldPatch(fileText, info.sectionTable, info.delayFieldSpan));
+    }
   }
-  if (parts.length === 0) {
-    return "{}";
+
+  const baseCme = info.hasCheckModeAnd && info.checkModeAndRaw.trim() === "true";
+  if (draft.checkModeAnd !== baseCme) {
+    if (info.hasCheckModeAnd && info.checkModeAndValueSpan) {
+      sectionValuePatches.push({ span: info.checkModeAndValueSpan, text: draft.checkModeAnd ? "true" : "false" });
+    } else if (draft.checkModeAnd) {
+      sectionInserts.push("CheckModeAND = true");
+    }
   }
-  return `{${lineEnd}${innerIndent}${parts.join(`,${lineEnd}${innerIndent}`)},${lineEnd}${outerIndent}}`;
+
+  if (info.triggersTable) {
+    const trValuePatches: TextPatch[] = [];
+    const trRemovals: TextPatch[] = [];
+    const trInserts: string[] = [];
+
+    const byOrig = new Map<number, TriggerSectionDraft["filters"][number]>();
+    for (const f of draft.filters) {
+      if (f.origIndex !== null) byOrig.set(f.origIndex, f);
+    }
+
+    info.triggers.forEach((orig, i) => {
+      const d = byOrig.get(i);
+      if (!d || !d.present) {
+        trRemovals.push(removeTableFieldPatch(fileText, info.triggersTable!, orig.entrySpan));
+        return;
+      }
+      if (isFilterDraftModified(d)) {
+        trValuePatches.push({
+          span: orig.entrySpan,
+          text: `${triggerFilterKeyLua(d.eventName)} = ${serializeTriggerValueLua(d.value, catalogIdx)}`,
+        });
+      }
+    });
+
+    for (const d of draft.filters) {
+      if (d.origIndex === null && d.present) {
+        trInserts.push(`${triggerFilterKeyLua(d.eventName)} = ${serializeTriggerValueLua(d.value, catalogIdx)}`);
+      }
+    }
+
+    if (trValuePatches.length || trRemovals.length || trInserts.length) {
+      innerTriggersPatches = combineTablePatches(fileText, info.triggersTable, trValuePatches, trRemovals, trInserts);
+    }
+  } else {
+    const present = draft.filters.filter((f) => f.present);
+    if (present.length > 0) {
+      const lineEnd = fileText.includes("\r\n") ? "\r\n" : "\n";
+      const trLua = serializeTriggersSubTableLua(present, info.sectionTable.fieldIndent, lineEnd, catalogIdx);
+      sectionInserts.push(`Triggers = ${trLua}`);
+    }
+  }
+
+  const outerSecPatches = combineTablePatches(
+    fileText,
+    info.sectionTable,
+    sectionValuePatches,
+    sectionRemovals,
+    sectionInserts,
+  );
+
+  return { patches: [...outerSecPatches, ...innerTriggersPatches] };
 }
 
 export function buildQuestTriggerLuaPatches(
@@ -73,121 +142,26 @@ export function buildQuestTriggerLuaPatches(
   fileText: string,
   catalogIdx: CatalogIndex,
 ): TextPatch[] {
-  const lineEnd = fileText.includes("\r\n") ? "\r\n" : "\n";
-  const allPatches: TextPatch[] = [];
-  const branchInserts: string[] = [];
+  const out: TextPatch[] = [];
+  const branchInsertItems: string[] = [];
 
   for (const secName of ["StartedOn", "ProgressOn"] as const) {
-    const secInfo = quest.triggerSections[secName];
-    const draft = sectionDrafts[secName];
-    const baseline = defaultSectionDraftFromInfo(secInfo, fileText, catalogIdx);
-    if (triggerSectionDraftEqual(draft, baseline)) {
-      continue;
-    }
-
-    if (!secInfo.sectionTable) {
-      const anyPresent = draft.filters.some((f) => f.present);
-      if (anyPresent || draft.delayText.trim() || draft.checkModeAnd) {
-        branchInserts.push(`${secName} = ${formatSectionTableLua(draft, quest.branchTableInfo.fieldIndent, lineEnd, catalogIdx)}`);
-      }
-      continue;
-    }
-
-    const secValuePatches: TextPatch[] = [];
-    const secRemovalPatches: TextPatch[] = [];
-    const secInsertLua: string[] = [];
-
-    if (draft.delayText.trim() !== baseline.delayText.trim()) {
-      const dText = draft.delayText.trim();
-      if (dText !== "") {
-        if (secInfo.hasDelay && secInfo.delayValueSpan) {
-          secValuePatches.push({ span: secInfo.delayValueSpan, text: dText });
-        } else {
-          secInsertLua.push(`Delay = ${dText}`);
-        }
-      } else if (secInfo.hasDelay && secInfo.delayFieldSpan) {
-        secRemovalPatches.push(removeTableFieldPatch(fileText, secInfo.sectionTable, secInfo.delayFieldSpan));
-      }
-    }
-
-    if (draft.checkModeAnd !== baseline.checkModeAnd) {
-      if (secInfo.hasCheckModeAnd && secInfo.checkModeAndValueSpan) {
-        secValuePatches.push({ span: secInfo.checkModeAndValueSpan, text: draft.checkModeAnd ? "true" : "false" });
-      } else if (draft.checkModeAnd) {
-        secInsertLua.push("CheckModeAND = true");
-      }
-    }
-
-    let innerTriggersPatches: TextPatch[] = [];
-    if (secInfo.triggersTable) {
-      const trValuePatches: TextPatch[] = [];
-      const trRemovalPatches: TextPatch[] = [];
-      const trInsertItems: string[] = [];
-
-      const byOrig = new Map<number, (typeof draft.filters)[number]>();
-      for (const f of draft.filters) {
-        if (f.origIndex !== null) {
-          byOrig.set(f.origIndex, f);
-        }
-      }
-
-      secInfo.triggers.forEach((orig, i) => {
-        const d = byOrig.get(i);
-        if (!d || !d.present) {
-          trRemovalPatches.push(removeTableFieldPatch(fileText, secInfo.triggersTable!, orig.entrySpan));
-          return;
-        }
-        if (isFilterDraftModified(d)) {
-          trValuePatches.push({
-            span: orig.entrySpan,
-            text: `${filterKeyLua(d.eventName)} = ${serializeTriggerValueLua(d.value, catalogIdx)}`,
-          });
-        }
-      });
-
-      for (const d of draft.filters) {
-        if (d.origIndex === null && d.present) {
-          trInsertItems.push(`${filterKeyLua(d.eventName)} = ${serializeTriggerValueLua(d.value, catalogIdx)}`);
-        }
-      }
-
-      if (trValuePatches.length || trRemovalPatches.length || trInsertItems.length) {
-        innerTriggersPatches = combineTablePatches(
-          fileText,
-          secInfo.triggersTable,
-          trValuePatches,
-          trRemovalPatches,
-          trInsertItems,
-        );
-      }
-    } else {
-      const presentFilters = draft.filters.filter((f) => f.present);
-      if (presentFilters.length > 0) {
-        const trLua = formatTriggersTableLua(presentFilters, secInfo.sectionTable.fieldIndent, lineEnd, catalogIdx);
-        secInsertLua.push(`Triggers = ${trLua}`);
-      }
-    }
-
-    const secOuterPatches = combineTablePatches(
+    const res = buildTriggerSectionLuaPatches(
+      quest.triggerSections[secName],
+      sectionDrafts[secName],
       fileText,
-      secInfo.sectionTable,
-      secValuePatches,
-      secRemovalPatches,
-      secInsertLua,
+      catalogIdx,
+      quest.branchTableInfo.fieldIndent,
     );
-    allPatches.push(...secOuterPatches, ...innerTriggersPatches);
+    out.push(...res.patches);
+    if (res.insertField) {
+      branchInsertItems.push(`${res.insertField.name} = ${res.insertField.valueLua}`);
+    }
   }
 
-  if (branchInserts.length > 0) {
-    allPatches.push(
-      ...combineTablePatches(fileText, quest.branchTableInfo, [], [], branchInserts),
-    );
+  if (branchInsertItems.length > 0) {
+    out.push(...combineTablePatches(fileText, quest.branchTableInfo, [], [], branchInsertItems));
   }
 
-  return allPatches;
+  return out;
 }
-
-export function sectionHasPresentFilters(draft: TriggerSectionDraft): boolean {
-  return draft.filters.some((f) => f.present);
-}
-

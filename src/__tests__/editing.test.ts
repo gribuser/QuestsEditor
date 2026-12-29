@@ -489,7 +489,8 @@ describe("stage removal via Save plan", () => {
     patched = decodeLuaFile(luaFile.path, new Uint8Array(plan.writes[0].newBytes)).text;
     expect(() => parse(patched, { luaVersion: "5.3" })).not.toThrow();
     re = extractQuestsFromLua({ ...luaFile, text: patched }).find((x) => x.id === "Intro.102")!;
-    expect(re.stages).toEqual([]);
+    expect(re.stages).toHaveLength(1); // first stage is protected and cannot be removed
+    expect(re.stages[0].marker3d?.value ?? null).toBe(q.stages[0].marker3d?.value ?? null);
   });
 
   it("updates derived NumParams when a flag-raising stage is removed", () => {
@@ -526,13 +527,13 @@ describe("staged stage removal semantics", () => {
     const { files, csvFile, quests, byId, session } = loadSimulatedDisk();
     const q = byId.get("Intro.101")!;
 
-    session.removeStage(q, 0);
-    expect(session.isStageRemoved(q, 0)).toBe(true);
+    session.removeStage(q, 1);
+    expect(session.isStageRemoved(q, 1)).toBe(true);
     expect(session.dirtyQuestIds(quests).has("Intro.101")).toBe(true);
     expect(q.stages).toHaveLength(2); // original model not mutated; nothing applied to Lua
 
-    session.cancelStageRemoval(q, 0);
-    expect(session.isStageRemoved(q, 0)).toBe(false);
+    session.cancelStageRemoval(q, 1);
+    expect(session.isStageRemoved(q, 1)).toBe(false);
     expect(session.dirtyQuestIds(quests).size).toBe(0);
     const plan = session.buildSavePlan(quests, files, csvFile);
     expect(plan.writes).toEqual([]);

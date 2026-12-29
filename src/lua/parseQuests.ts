@@ -394,6 +394,7 @@ function extractStages(playerQuest: TableConstructorExpression, text: string): Q
       index,
       table: makeTableInfo(stageExpr, text),
       hint: hintField && isTableExpr(hintField.value) ? extractHint(hintField.value, text, spanOf(hintField)) : null,
+      progressOnSection: extractTriggerSection(stageExpr, "ProgressOn", text),
       dialogue: dialogueField && isTableExpr(dialogueField.value) ? extractDialogue(dialogueField.value, text) : null,
       dialogueTable: dialogueField && isTableExpr(dialogueField.value) ? makeTableInfo(dialogueField.value, text) : null,
       marker3d:

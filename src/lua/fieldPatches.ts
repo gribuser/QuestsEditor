@@ -1,5 +1,7 @@
 import type { QuestStageInfo, SourceSpan, TableContainerInfo, TextPatch } from "./types";
 import { quoteLuaString } from "./patch";
+import type { TriggerSectionDraft } from "../triggers/triggerDraft";
+import { serializeTriggerSectionLua } from "../triggers/triggerDraft";
 
 export function parseFlagsInput(input: string): number[] | null {
   const t = input.trim();
@@ -138,6 +140,20 @@ export function makeEmptyStageInfo(index: number): QuestStageInfo {
       isMultiline: true,
     },
     hint: null,
+    progressOnSection: {
+      section: "ProgressOn",
+      sectionTable: null,
+      triggersTable: null,
+      triggers: [],
+      hasDelay: false,
+      delayRaw: "",
+      delayValueSpan: null,
+      delayFieldSpan: null,
+      hasCheckModeAnd: false,
+      checkModeAndRaw: "",
+      checkModeAndValueSpan: null,
+      checkModeAndFieldSpan: null,
+    },
     dialogue: null,
     dialogueTable: null,
     marker3d: null,
@@ -151,6 +167,7 @@ export function formatNewStageTableLua(
   outerIndent: string,
   lineEnd: string,
   derivedNumParams: number,
+  catalogIdx?: import("../triggers/triggerCatalog").CatalogIndex,
 ): string {
   const v = validateStageDraft(makeEmptyStageInfo(0), draft, "New stage");
   if (!v.valid) {
@@ -169,6 +186,15 @@ export function formatNewStageTableLua(
   }
   if (v.flags.length > 0) {
     lines.push(`RiseStateFlags = {${formatFlags(v.flags)}}`);
+  }
+  if (catalogIdx && draft.progressOnTrigger) {
+    const hasProgContent =
+      draft.progressOnTrigger.filters.some((f) => f.present) ||
+      draft.progressOnTrigger.delayText.trim() !== "" ||
+      draft.progressOnTrigger.checkModeAnd;
+    if (hasProgContent) {
+      lines.push(`ProgressOn = ${serializeTriggerSectionLua(draft.progressOnTrigger, outerIndent + "\t", lineEnd, catalogIdx)}`);
+    }
   }
 
   if (lines.length === 0) {
@@ -271,6 +297,7 @@ export interface StageDraftValues {
   iconXText: string;
   iconYText: string;
   riseStateFlagsText: string;
+  progressOnTrigger: TriggerSectionDraft;
 }
 
 export function isValidTokenText(value: string): boolean {
@@ -385,6 +412,8 @@ export function buildStageLuaPatches(
   draft: StageDraftValues,
   fileText: string,
   derivedNumParams = 0,
+  extraInsertFields: ReadonlyArray<{ name: string; valueLua: string }> = [],
+  extraRemoveFieldSpans: ReadonlyArray<SourceSpan> = [],
 ): TextPatch[] {
   const v = validateStageDraft(stage, draft, "Stage");
   if (!v.valid) {
@@ -393,7 +422,7 @@ export function buildStageLuaPatches(
 
   const valuePatches: TextPatch[] = [];
   const removalPatches: TextPatch[] = [];
-  const toInsert: Array<{ name: string; valueLua: string }> = [];
+  const toInsert: Array<{ name: string; valueLua: string }> = [...extraInsertFields];
 
   if (!draft.hintPresent && stage.hint) {
     removalPatches.push(removeTableFieldPatch(fileText, stage.table, stage.hint.fieldSpan));
@@ -508,6 +537,10 @@ export function buildStageLuaPatches(
     const innerIndent = stage.table.fieldIndent + "\t";
     const valueLua = `{${lineEnd}${innerIndent}${newReplicaItemsLua.join(`,${lineEnd}${innerIndent}`)},${lineEnd}${stage.table.fieldIndent}}`;
     toInsert.push({ name: "Dialogue", valueLua });
+  }
+
+  for (const span of extraRemoveFieldSpans) {
+    removalPatches.push(removeTableFieldPatch(fileText, stage.table, span));
   }
 
   const stagePatches = combineTablePatches(

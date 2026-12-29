@@ -7,7 +7,7 @@ import { extractQuestsFromLua } from "../lua/parseQuests";
 import { parseNarrativeCsv } from "../data/csv";
 import { buildQuestGraph } from "../model/questGraph";
 import { TRIGGER_STYLES, triggerStyleFor } from "../model/triggerStyles";
-import { computeTabPlacements, QuestCanvasView, TAB_HEIGHT, TAB_LEFT, TAB_TOP_OFFSET, TRIGGER_GROUP_GAP } from "../canvas/QuestCanvas";
+import { computeCardTabLayout, QuestCanvasView, TAB_BOTTOM_OFFSET, TAB_HEIGHT, TAB_LEFT, TAB_RIGHT, TAB_TOP_OFFSET, TAB_VGAP } from "../canvas/QuestCanvas";
 import type { QuestDefinition, QuestTriggerInfo } from "../lua/types";
 
 beforeAll(() => {
@@ -66,22 +66,27 @@ describe("parser trigger extraction for StartedOn and ProgressOn", () => {
 });
 
 describe("card trigger tabs layout, G-tab edge endpoints and tab click", () => {
-  it("computes half-tab-height group gap between StartedOn and ProgressOn tab groups", () => {
+  it("places StartedOn tabs top-left and ProgressOn tabs anchored right-bottom", () => {
     const mk = (section: "StartedOn" | "ProgressOn", eventName: string, i: number) => ({
       section, eventName, eventKeySource: eventName,
       entrySpan: { start: i, end: i + 1 }, keySpan: { start: i, end: i + 1 }, valueSpan: { start: i, end: i + 1 }, valueExpr: { type: "TableConstructorExpression", fields: [] } as unknown as QuestTriggerInfo["valueExpr"],
     });
-    const { items, bottom } = computeTabPlacements(
-      [mk("StartedOn", "GameProgress", 0), mk("StartedOn", "LootExchange", 1)],
-      [mk("ProgressOn", "LocationReached", 2)],
-    );
-    expect(items).toHaveLength(3);
-    const s0 = items[0];
-    const s1 = items[1];
-    const p0 = items[2];
-    expect(s0.top).toBe(TAB_TOP_OFFSET);
-    expect(p0.top - (s1.top + TAB_HEIGHT)).toBeCloseTo(TRIGGER_GROUP_GAP); // gap = 11px = half tab height
-    expect(bottom).toBe(p0.top + TAB_HEIGHT);
+    const mockNode = {
+      id: "X", name: "X", title: "T", titleToken: null, sourcePath: "",
+      startedOn: [], replicas: [], startedTriggers: [mk("StartedOn", "GameProgress", 0), mk("StartedOn", "LootExchange", 1)],
+      progressTriggers: [mk("ProgressOn", "LocationReached", 2), mk("ProgressOn", "Interaction", 3)],
+    };
+    const { height, items } = computeCardTabLayout(mockNode);
+    expect(items).toHaveLength(4);
+    const sItems = items.filter((p) => p.info.section === "StartedOn");
+    const pItems = items.filter((p) => p.info.section === "ProgressOn");
+    expect(sItems.every((p) => p.left === TAB_LEFT)).toBe(true);
+    expect(pItems.every((p) => p.left === TAB_RIGHT)).toBe(true);
+    expect(sItems[0].top).toBe(TAB_TOP_OFFSET);
+    expect(sItems[1].top - sItems[0].top).toBe(TAB_HEIGHT + TAB_VGAP);
+    // Last ProgressOn tab bottom anchored TAB_BOTTOM_OFFSET above card bottom
+    const lastP = pItems[pItems.length - 1];
+    expect(lastP.top + TAB_HEIGHT).toBe(height - TAB_BOTTOM_OFFSET);
   });
 
   it("renders color-coded tabs, connects edges to exact StartedOn G tab, and selects quest on tab click", () => {

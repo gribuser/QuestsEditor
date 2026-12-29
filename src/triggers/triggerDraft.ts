@@ -683,3 +683,50 @@ export function triggerSectionDraftEqual(a: TriggerSectionDraft, b: TriggerSecti
   }
   return a.filters.length === b.filters.length && a.filters.every((f, i) => triggerFilterDraftEqual(f, b.filters[i]));
 }
+
+export function triggerFilterKeyLua(eventName: string): string {
+  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(eventName)) {
+    return `[P2PDOM.GameProgressEvents.${eventName}]`;
+  }
+  return `[${quoteLuaString(eventName)}]`;
+}
+
+export function serializeTriggersSubTableLua(
+  filters: ReadonlyArray<{ eventName: string; value: TriggerValueDraft }>,
+  outerIndent: string,
+  lineEnd: string,
+  catalogIdx: CatalogIndex,
+): string {
+  if (filters.length === 0) {
+    return "{}";
+  }
+  const innerIndent = outerIndent + "\t";
+  const entries = filters.map(
+    (f) => `${triggerFilterKeyLua(f.eventName)} = ${serializeTriggerValueLua(f.value, catalogIdx)}`,
+  );
+  return `{${lineEnd}${innerIndent}${entries.join(`,${lineEnd}${innerIndent}`)},${lineEnd}${outerIndent}}`;
+}
+
+export function serializeTriggerSectionLua(
+  draft: TriggerSectionDraft,
+  outerIndent: string,
+  lineEnd: string,
+  catalogIdx: CatalogIndex,
+): string {
+  const innerIndent = outerIndent + "\t";
+  const parts: string[] = [];
+  const present = draft.filters.filter((f) => f.present);
+  if (present.length > 0) {
+    parts.push(`Triggers = ${serializeTriggersSubTableLua(present, innerIndent, lineEnd, catalogIdx)}`);
+  }
+  if (draft.delayText.trim()) {
+    parts.push(`Delay = ${draft.delayText.trim()}`);
+  }
+  if (draft.checkModeAnd) {
+    parts.push("CheckModeAND = true");
+  }
+  if (parts.length === 0) {
+    return "{}";
+  }
+  return `{${lineEnd}${innerIndent}${parts.join(`,${lineEnd}${innerIndent}`)},${lineEnd}${outerIndent}}`;
+}

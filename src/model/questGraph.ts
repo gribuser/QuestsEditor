@@ -9,6 +9,15 @@ export interface QuestCardModel {
   startedOn: StartedOnLink[];
   startedTriggers: QuestTriggerInfo[];
   progressTriggers: QuestTriggerInfo[];
+  replicas: string[];
+}
+
+export function stripMarkupTags(text: string): string {
+  return text.replace(/<[^>]*>/g, "").replace(/\s{2,}/g, " ").trim();
+}
+
+export function buildReplicaLines(tokens: string[], getText: (token: string) => string): string[] {
+  return tokens.map((t) => stripMarkupTags(getText(t))).filter((s) => s.length > 0);
 }
 
 export interface QuestEdgeModel {
@@ -38,6 +47,11 @@ export function buildQuestGraph(quests: QuestDefinition[], csvTexts: Map<string,
     startedOn: q.startedOnGameProgress,
     startedTriggers: q.startedOnTriggers,
     progressTriggers: q.progressOnTriggers,
+    replicas: q.stages.flatMap((s) =>
+      (s.dialogue ?? [])
+        .map((d) => (d.token ? stripMarkupTags(csvTexts.get(d.token) ?? d.token) : ""))
+        .filter((s) => s.length > 0),
+    ),
   }));
 
   const edges: QuestEdgeModel[] = [];

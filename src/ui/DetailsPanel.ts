@@ -1,6 +1,7 @@
 import type { QuestDefinition, QuestStageInfo } from "../lua/types";
 import { isValidTokenText, makeEmptyStageInfo, parseFlagsInput } from "../lua/fieldPatches";
 import type { DraftSession, StageDraftValues } from "../model/draftStore";
+import type { TriggerSectionDraft } from "../triggers/triggerDraft";
 import { showConfirmModal } from "./modal";
 import { triggerStyleFor } from "../model/triggerStyles";
 import {
@@ -26,6 +27,7 @@ function isNativeHistoryInput(e: Event): boolean {
 
 export class DetailsPanelView {
   private readonly fieldLang = new Map<string, string>();
+  private lastRenderedQuestId: string | null = null;
   triggerTabTarget: { section: "StartedOn" | "ProgressOn"; eventName: string } | null = null;
   constructor(
     private readonly root: HTMLElement,
@@ -34,7 +36,26 @@ export class DetailsPanelView {
     private readonly allQuestsGetter: () => QuestDefinition[] = () => [],
   ) {}
 
+  private captureOpenDetails(): Map<string, boolean> {
+    const map = new Map<string, boolean>();
+    for (const d of this.root.querySelectorAll<HTMLDetailsElement>("details")) {
+      const key = d.id || d.getAttribute("data-sp-key");
+      if (key) map.set(key, d.open);
+    }
+    return map;
+  }
+
+  private applyOpenDetails(map: Map<string, boolean>): void {
+    for (const d of this.root.querySelectorAll<HTMLDetailsElement>("details")) {
+      const key = d.id || d.getAttribute("data-sp-key");
+      if (key && map.has(key)) d.open = map.get(key)!;
+    }
+  }
+
   render(quest: QuestDefinition | null): void {
+    const prevQuestId = this.lastRenderedQuestId;
+    this.lastRenderedQuestId = quest ? quest.id : null;
+    const openStates = quest && quest.id === prevQuestId ? this.captureOpenDetails() : new Map<string, boolean>();
     this.root.innerHTML = "";
     if (!quest) {
       const empty = document.createElement("div");
@@ -106,6 +127,7 @@ export class DetailsPanelView {
       note.className = "muted-note";
       note.textContent = "This branch has no PlayerQuest table (technical branch without quest UI).";
       this.root.appendChild(note);
+      this.applyOpenDetails(openStates);
       return;
     }
 
@@ -131,6 +153,7 @@ export class DetailsPanelView {
     ): HTMLElement => {
       displayedRowNum++;
       const rowNumber = displayedRowNum;
+      const isFirstStage = rowNumber === 1;
       const pendingRemoval = !isAdded && session.isStageRemoved(quest, stage.index);
       const block = document.createElement("section");
       block.className = pendingRemoval ? "stage-block stage-pending-removal" : "stage-block";
@@ -164,10 +187,13 @@ export class DetailsPanelView {
           this.onDraftChanged();
         });
       });
-      block.appendChild(removeBtn);
+      if (!isFirstStage) {
+        block.appendChild(removeBtn);
+      }
 
       const detailsEl = document.createElement("details");
       detailsEl.className = "stage-details";
+      detailsEl.setAttribute("data-sp-key", isAdded ? "added-stage:" + addedIdx : "stage-details:" + stage.index);
       const summaryEl = document.createElement("summary");
       summaryEl.className = "stage-summary";
       const summaryTokensEl = document.createElement("span");
@@ -201,6 +227,14 @@ export class DetailsPanelView {
         note.className = "stage-pending-note";
         note.textContent = "Marked for removal — applies on Save";
         content.appendChild(note);
+      }
+
+      if (isFirstStage && !draft.dialogue.some((x) => x.present)) {
+        block.classList.add("first-stage-invalid");
+        const err = document.createElement("div");
+        err.className = "field-error first-stage-replica-error";
+        err.textContent = "First stage must have at least one replica (it starts when the quest starts).";
+        content.appendChild(err);
       }
 
       // Hint: create/remove in draft (applied on Save), editable token and CSV text
@@ -495,6 +529,24 @@ export class DetailsPanelView {
       iconGroup.body.appendChild(iconErr);
       content.appendChild(iconGroup.wrapper);
 
+      if (!isFirstStage) {
+      const progSpoiler = document.createElement("details");
+      progSpoiler.className = "stage-progress-spoiler";
+      progSpoiler.setAttribute("data-sp-key", isAdded ? "added-prog:" + addedIdx : "stage-prog:" + stage.index);
+      progSpoiler.open = true;
+      const progSum = document.createElement("summary");
+      progSum.className = "inner-spoiler-summary";
+      progSum.textContent = "ProgressOn";
+      const progBody = document.createElement("div");
+      progBody.className = "inner-spoiler-body";
+      progSpoiler.append(progSum, progBody);
+      if (draft.progressOnTrigger) {
+        const scope = isAdded ? "added-stage:" + quest.id + ":" + addedIdx : "stage:" + quest.id + ":" + stage.index;
+        this.renderTriggerSectionDraft(progBody, draft.progressOnTrigger, quest, session, scope + ":ProgressOn");
+      }
+      content.appendChild(progSpoiler);
+      }
+
       return block;
     };
 
@@ -522,6 +574,7 @@ export class DetailsPanelView {
       });
       stagesContainer.appendChild(addStageBtn);
     }
+    this.applyOpenDetails(openStates);
   }
 
   private renderTriggerSection(
@@ -530,7 +583,16 @@ export class DetailsPanelView {
     secName: "StartedOn" | "ProgressOn",
     session: DraftSession,
   ): void {
-    const draft = session.getTriggerSectionDraft(quest, secName);
+    this.renderTriggerSectionDraft(container, session.getTriggerSectionDraft(quest, secName), quest, session, "branch:" + secName);
+  }
+
+  private renderTriggerSectionDraft(
+    container: HTMLElement,
+    draft: TriggerSectionDraft,
+    quest: QuestDefinition,
+    session: DraftSession,
+    scopeTag: string,
+  ): void {
 
     // Section-level Delay + CheckModeAND
     const secRow = document.createElement("div");
@@ -550,7 +612,7 @@ export class DetailsPanelView {
     delayErr.className = "field-error";
     delayInput.addEventListener("input", (e) => {
       if (!isNativeHistoryInput(e)) {
-        session.checkpointForInput("sec-delay:" + quest.id + ":" + secName);
+        session.checkpointForInput("sec-delay:" + scopeTag);
       }
       draft.delayText = delayInput.value;
       delayInput.classList.remove("invalid");
@@ -667,7 +729,7 @@ export class DetailsPanelView {
         nonTbl.append(code, hint);
         filterBlock.appendChild(nonTbl);
       } else {
-        this.renderTriggerValueBody(filterBlock, quest, f, session);
+        this.renderTriggerValueBody(filterBlock, quest, f, session, scopeTag);
       }
 
       container.appendChild(filterBlock);
@@ -768,6 +830,7 @@ export class DetailsPanelView {
     quest: QuestDefinition,
     f: TriggerFilterDraft,
     session: DraftSession,
+    scopeTag: string,
   ): void {
     const v: TriggerValueDraft = f.value;
 
@@ -784,7 +847,7 @@ export class DetailsPanelView {
         qInput.value = row.key;
         qInput.addEventListener("input", (e) => {
           if (!isNativeHistoryInput(e)) {
-            session.checkpointForInput("gpq:" + quest.id + ":" + f.eventName + ":" + rIdx);
+            session.checkpointForInput("gpq:" + scopeTag + ":" + f.eventName + ":" + rIdx);
           }
           row.key = qInput.value;
           const valid = session.getTriggerValidationContext().questNames.has(qInput.value.trim());
@@ -794,7 +857,7 @@ export class DetailsPanelView {
         const stInput = this.makeCompactTextInput(
           row.statesText,
           "-1",
-          "gps:" + quest.id + ":" + f.eventName + ":" + rIdx,
+          "gps:" + scopeTag + ":" + f.eventName + ":" + rIdx,
           session,
           (val) => { row.statesText = val; },
         );
@@ -869,10 +932,10 @@ export class DetailsPanelView {
           w.append(s, input);
           return w;
         };
-        rowEl.appendChild(mkCell("Class[1]", this.makeCatalogSmartInput(r.c1, "any", "cc1:" + quest.id + ":" + f.eventName + ":" + rIdx, session, (val) => { r.c1 = val; })));
-        rowEl.appendChild(mkCell("Recipe[2]", this.makeCatalogSmartInput(r.c2, "any", "cc2:" + quest.id + ":" + f.eventName + ":" + rIdx, session, (val) => { r.c2 = val; })));
-        rowEl.appendChild(mkCell("Lvl[3]", this.makeCompactTextInput(r.minLvl, "0", "cl:" + quest.id + ":" + f.eventName + ":" + rIdx, session, (val) => { r.minLvl = val; })));
-        rowEl.appendChild(mkCell("Num[5]", this.makeCompactTextInput(r.num, "1", "cn:" + quest.id + ":" + f.eventName + ":" + rIdx, session, (val) => { r.num = val; })));
+        rowEl.appendChild(mkCell("Class[1]", this.makeCatalogSmartInput(r.c1, "any", "cc1:" + scopeTag + ":" + f.eventName + ":" + rIdx, session, (val) => { r.c1 = val; })));
+        rowEl.appendChild(mkCell("Recipe[2]", this.makeCatalogSmartInput(r.c2, "any", "cc2:" + scopeTag + ":" + f.eventName + ":" + rIdx, session, (val) => { r.c2 = val; })));
+        rowEl.appendChild(mkCell("Lvl[3]", this.makeCompactTextInput(r.minLvl, "0", "cl:" + scopeTag + ":" + f.eventName + ":" + rIdx, session, (val) => { r.minLvl = val; })));
+        rowEl.appendChild(mkCell("Num[5]", this.makeCompactTextInput(r.num, "1", "cn:" + scopeTag + ":" + f.eventName + ":" + rIdx, session, (val) => { r.num = val; })));
         rowEl.appendChild(this.makeMiniRowBtn("×", "hint-remove-btn", "Remove composition row", () => {
           session.checkpoint();
           v.rows.splice(rIdx, 1);
@@ -895,7 +958,7 @@ export class DetailsPanelView {
           const s = document.createElement("span");
           s.className = "field-hint";
           s.textContent = lbl;
-          const inp = this.makeCompactTextInput(r[key], lbl, "loc:" + key + ":" + quest.id + ":" + f.eventName + ":" + rIdx, session, (val) => { r[key] = val; });
+          const inp = this.makeCompactTextInput(r[key], lbl, "loc:" + key + ":" + scopeTag + ":" + f.eventName + ":" + rIdx, session, (val) => { r[key] = val; });
           inp.classList.add("mono");
           w.append(s, inp);
           rowEl.appendChild(w);
@@ -941,9 +1004,9 @@ export class DetailsPanelView {
 
       const row2 = document.createElement("div");
       row2.className = "trig-comp-row";
-      row2.appendChild(this.makeCatalogSmartInput(v.classId, "ClassID[2] (any)", "ic:" + quest.id + ":" + f.eventName, session, (val) => { v.classId = val; }));
-      row2.appendChild(this.makeCatalogSmartInput(v.recipeId, "RecipeID[3] (any)", "ir:" + quest.id + ":" + f.eventName, session, (val) => { v.recipeId = val; }));
-      row2.appendChild(this.makeCompactTextInput(v.uid, "UID[4]", "iu:" + quest.id + ":" + f.eventName, session, (val) => { v.uid = val; }));
+      row2.appendChild(this.makeCatalogSmartInput(v.classId, "ClassID[2] (any)", "ic:" + scopeTag + ":" + f.eventName, session, (val) => { v.classId = val; }));
+      row2.appendChild(this.makeCatalogSmartInput(v.recipeId, "RecipeID[3] (any)", "ir:" + scopeTag + ":" + f.eventName, session, (val) => { v.recipeId = val; }));
+      row2.appendChild(this.makeCompactTextInput(v.uid, "UID[4]", "iu:" + scopeTag + ":" + f.eventName, session, (val) => { v.uid = val; }));
       parent.append(row1, row2);
       return;
     }
@@ -970,9 +1033,9 @@ export class DetailsPanelView {
           this.onDraftChanged();
         });
         rowEl.appendChild(nSel);
-        rowEl.appendChild(this.makeCatalogSmartInput(r.cargo, "Cargo item/group", "lc:" + quest.id + ":" + f.eventName + ":" + rIdx, session, (val) => { r.cargo = val; }, true));
-        rowEl.appendChild(this.makeCompactTextInput(r.minLvl, "Lvl", "ll:" + quest.id + ":" + f.eventName + ":" + rIdx, session, (val) => { r.minLvl = val; }));
-        rowEl.appendChild(this.makeCompactTextInput(r.count, "Count", "lq:" + quest.id + ":" + f.eventName + ":" + rIdx, session, (val) => { r.count = val; }));
+        rowEl.appendChild(this.makeCatalogSmartInput(r.cargo, "Cargo item/group", "lc:" + scopeTag + ":" + f.eventName + ":" + rIdx, session, (val) => { r.cargo = val; }, true));
+        rowEl.appendChild(this.makeCompactTextInput(r.minLvl, "Lvl", "ll:" + scopeTag + ":" + f.eventName + ":" + rIdx, session, (val) => { r.minLvl = val; }));
+        rowEl.appendChild(this.makeCompactTextInput(r.count, "Count", "lq:" + scopeTag + ":" + f.eventName + ":" + rIdx, session, (val) => { r.count = val; }));
         rowEl.appendChild(this.makeMiniRowBtn("×", "hint-remove-btn", "Remove loot row", () => {
           session.checkpoint();
           v.rows.splice(rIdx, 1);
@@ -1010,7 +1073,7 @@ export class DetailsPanelView {
           r.block = bSel.value;
           this.onDraftChanged();
         });
-        const tInp = this.makeCompactTextInput(r.tag, "Tag (e.g. Open)", "ut:" + quest.id + ":" + f.eventName + ":" + rIdx, session, (val) => { r.tag = val; });
+        const tInp = this.makeCompactTextInput(r.tag, "Tag (e.g. Open)", "ut:" + scopeTag + ":" + f.eventName + ":" + rIdx, session, (val) => { r.tag = val; });
         tInp.classList.add("ui-tag-input");
         rowEl.append(bSel, tInp, this.makeMiniRowBtn("×", "hint-remove-btn", "Remove UI click pair", () => {
           session.checkpoint();
@@ -1044,7 +1107,7 @@ export class DetailsPanelView {
       ta.value = v.source;
       ta.addEventListener("input", (e) => {
         if (!isNativeHistoryInput(e)) {
-          session.checkpointForInput("rawtrig:" + quest.id + ":" + f.eventName);
+          session.checkpointForInput("rawtrig:" + scopeTag + ":" + f.eventName);
         }
         v.source = ta.value;
         ta.classList.toggle("invalid", !isSingleLuaTable(ta.value));
