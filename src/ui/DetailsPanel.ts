@@ -86,7 +86,7 @@ export class DetailsPanelView {
       }
       for (const b of langBtnLocBindings) {
         const tok = b.getToken().trim();
-        for (const btn of b.buttons) {
+        for (const btn of b.buttons ?? []) {
           const langId = btn.dataset.lang || "en";
           const miss = tok.length > 0 && session.getTextForLang(langId, tok).trim() === "";
           btn.classList.toggle("missing-loc", miss);
