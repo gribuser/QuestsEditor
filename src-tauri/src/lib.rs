@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -13,10 +13,24 @@ pub struct SourceFileBytes {
 }
 
 #[derive(Serialize)]
+pub struct PoLanguageFiles {
+    lang: String,
+    po_files: Vec<SourceFileBytes>,
+}
+
+#[derive(Serialize)]
+pub struct CatalogItem {
+    name: String,
+    id: i64,
+}
+
+#[derive(Serialize)]
 pub struct QuestSourcesPayload {
     folder: String,
     lua_files: Vec<SourceFileBytes>,
     csv_file: Option<SourceFileBytes>,
+    po_languages: Vec<PoLanguageFiles>,
+    catalog: Vec<CatalogItem>,
 }
 
 #[derive(Deserialize)]
@@ -87,22 +101,6 @@ fn collect_lua_files(
     Ok(())
 }
 
-fn find_ancestor_file(start: &Path, relative: &str) -> Option<(String, PathBuf)> {
-    for dir in start.ancestors() {
-        let candidate = dir.join(relative);
-        if candidate.is_file() {
-            let rel = candidate
-                .strip_prefix(dir)
-                .ok()
-                .and_then(|r| r.to_str())
-                .map(|s| s.replace('\\', "/"))
-                .unwrap_or_else(|| relative.to_string());
-            return Some((rel, candidate));
-        }
-    }
-    None
-}
-
 fn find_project_root(start: &Path) -> Option<PathBuf> {
     for dir in start.ancestors() {
         if dir.join("Primitive.uproject").is_file() {
@@ -111,6 +109,119 @@ fn find_project_root(start: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn is_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn extract_id_from_line(line: &str) -> Option<i64> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i + 2 <= bytes.len() {
+        if bytes[i] == b'I' && bytes[i + 1] == b'D' {
+            let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            let mut j = i + 2;
+            while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == 9) {
+                j += 1;
+            }
+            if prev_ok && j < bytes.len() && bytes[j] == b'=' {
+                j += 1;
+                while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == 9) {
+                    j += 1;
+                }
+                let start = j;
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+                if j > start {
+                    return std::str::from_utf8(&bytes[start..j])
+                        .ok()?
+                        .parse::<i64>()
+                        .ok();
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn item_header_name(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.starts_with("--") {
+        return None;
+    }
+    let eq = trimmed.find('=')?;
+    let left = trimmed[..eq].trim();
+    if !is_ident(left) {
+        return None;
+    }
+    let right = trimmed[eq + 1..].trim();
+    let rb = right.as_bytes();
+    if rb.len() > 2 && rb[0] == b'T' && rb[1].is_ascii_uppercase() && right.contains(":New(") {
+        return Some(left.to_string());
+    }
+    None
+}
+
+fn extract_catalog(lua_dir: &Path) -> Vec<CatalogItem> {
+    let mut files: Vec<PathBuf> = match fs::read_dir(lua_dir) {
+        Ok(entries) => entries
+            .filter_map(|e| e.ok().map(|x| x.path()))
+            .filter(|p| p.is_file() && p.extension().map(|x| x == "lua").unwrap_or(false))
+            .collect(),
+        Err(_) => return Vec::new(),
+    };
+    files.sort();
+
+    let mut out: Vec<CatalogItem> = Vec::new();
+    let mut seen_names = HashSet::new();
+
+    for f in files {
+        let content = match fs::read_to_string(&f) {
+            Ok(c) => c,
+            Err(_) => continue, // non-UTF8 top-level Lua file skipped safely
+        };
+        let lines: Vec<&str> = content.lines().collect();
+        for idx in 0..lines.len() {
+            if let Some(name) = item_header_name(lines[idx]) {
+                if seen_names.contains(&name) {
+                    continue;
+                }
+                let mut found_id = extract_id_from_line(lines[idx]);
+                if found_id.is_none() {
+                    for look in (idx + 1)..lines.len().min(idx + 60) {
+                        if item_header_name(lines[look]).is_some()
+                            || lines[look].contains("ProducibleItemsTables")
+                        {
+                            break;
+                        }
+                        let lt = lines[look].trim_start();
+                        if lt.starts_with("--") {
+                            continue;
+                        }
+                        if let Some(id) = extract_id_from_line(lines[look]) {
+                            found_id = Some(id);
+                            break;
+                        }
+                    }
+                }
+                if let Some(id) = found_id {
+                    seen_names.insert(name.clone());
+                    out.push(CatalogItem { name, id });
+                }
+            }
+        }
+    }
+
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
 }
 
 #[tauri::command]
@@ -123,22 +234,25 @@ fn load_quest_sources(folder_path: String) -> Result<QuestSourcesPayload, String
         ));
     }
 
+    let quests_dir = folder.join("Lua").join("200_GameProgress");
+    if !quests_dir.is_dir() {
+        return Err(format!(
+            "Selected folder must be the project Content folder containing Lua/200_GameProgress (missing {} )",
+            quests_dir.display()
+        ));
+    }
+
     let mut lua_files = Vec::new();
     let mut seen = HashSet::new();
-    collect_lua_files(&folder, &folder, &mut lua_files, &mut seen)?;
+    collect_lua_files(&quests_dir, &folder, &mut lua_files, &mut seen)?;
 
-    if let Some((rel, framework_file)) =
-        find_ancestor_file(&folder, "Content/Lua/190_GameProgress.lua")
-    {
+    let framework_file = folder.join("Lua").join("190_GameProgress.lua");
+    if framework_file.is_file() {
         let canonical = framework_file
             .canonicalize()
             .unwrap_or_else(|_| framework_file.clone());
         if seen.insert(canonical) {
-            let path = if rel.starts_with("Content/") {
-                rel
-            } else {
-                display_path(&framework_file, &folder)
-            };
+            let path = display_path(&framework_file, &folder);
             let bytes = fs::read(&framework_file).map_err(|e| e.to_string())?;
             lua_files.push(make_source_file(&framework_file, path, bytes));
         }
@@ -146,25 +260,71 @@ fn load_quest_sources(folder_path: String) -> Result<QuestSourcesPayload, String
 
     lua_files.sort_by(|a, b| a.path.cmp(&b.path));
 
-    let csv_file = find_ancestor_file(&folder, "Content/Localization/NarrativeDialogs.csv")
-        .map(|(_, csv_path)| -> Result<SourceFileBytes, String> {
-            let rel = display_path(&csv_path, &folder);
-            let bytes = fs::read(&csv_path).map_err(|e| e.to_string())?;
-            Ok(make_source_file(&csv_path, rel, bytes))
-        })
-        .transpose()?;
+    let csv_path = folder.join("Localization").join("NarrativeDialogs.csv");
+    let csv_file = if csv_path.is_file() {
+        let rel = display_path(&csv_path, &folder);
+        let bytes = fs::read(&csv_path).map_err(|e| e.to_string())?;
+        Some(make_source_file(&csv_path, rel, bytes))
+    } else {
+        None
+    };
+
+    let mut po_languages: Vec<PoLanguageFiles> = Vec::new();
+    let loc_prim_dir = folder.join("Localization").join("Primitive");
+    if loc_prim_dir.is_dir() {
+        let mut lang_dirs: Vec<PathBuf> = fs::read_dir(&loc_prim_dir)
+            .map_err(|e| e.to_string())?
+            .map(|entry| entry.map(|e| e.path()).map_err(|e| e.to_string()))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|p| p.is_dir())
+            .collect();
+        lang_dirs.sort();
+        for lang_dir in lang_dirs {
+            let lang = match lang_dir.file_name().and_then(|s| s.to_str()) {
+                Some(name) if !name.eq_ignore_ascii_case("en") => name.to_string(),
+                _ => continue,
+            };
+            let mut po_paths: Vec<PathBuf> = fs::read_dir(&lang_dir)
+                .map_err(|e| e.to_string())?
+                .map(|entry| entry.map(|e| e.path()).map_err(|e| e.to_string()))
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .filter(|p| {
+                    p.extension()
+                        .map(|ext| ext.eq_ignore_ascii_case("po"))
+                        .unwrap_or(false)
+                })
+                .collect();
+            po_paths.sort();
+            let mut po_files = Vec::new();
+            for po_path in po_paths {
+                let rel = display_path(&po_path, &folder);
+                let bytes = fs::read(&po_path).map_err(|e| e.to_string())?;
+                po_files.push(make_source_file(&po_path, rel, bytes));
+            }
+            if !po_files.is_empty() {
+                po_languages.push(PoLanguageFiles { lang, po_files });
+            }
+        }
+    }
+
+    let catalog = extract_catalog(&folder.join("Lua"));
 
     Ok(QuestSourcesPayload {
         folder: to_posix(&folder)?,
         lua_files,
         csv_file,
+        po_languages,
+        catalog,
     })
 }
 
 #[tauri::command]
-fn write_files(writes: Vec<FileWriteRequest>) -> Result<usize, String> {
+fn write_files(writes: Vec<FileWriteRequest>) -> Result<HashMap<String, String>, String> {
     struct VerifiedWrite {
         canonical: PathBuf,
+        reported_path: String,
         new_bytes: Vec<u8>,
     }
 
@@ -175,13 +335,14 @@ fn write_files(writes: Vec<FileWriteRequest>) -> Result<usize, String> {
         let ext_ok = raw
             .extension()
             .and_then(|s| s.to_str())
-            .map(|s| s.eq_ignore_ascii_case("lua") || s.eq_ignore_ascii_case("csv"))
+            .map(|s| {
+                s.eq_ignore_ascii_case("lua")
+                    || s.eq_ignore_ascii_case("csv")
+                    || s.eq_ignore_ascii_case("po")
+            })
             .unwrap_or(false);
         if !ext_ok {
-            return Err(format!(
-                "Refusing to write non-Lua/non-CSV file: {}",
-                w.path
-            ));
+            return Err(format!("Refusing to write non-Lua/CSV/PO file: {}", w.path));
         }
 
         let canonical = raw
@@ -213,6 +374,7 @@ fn write_files(writes: Vec<FileWriteRequest>) -> Result<usize, String> {
 
         verified.push(VerifiedWrite {
             canonical,
+            reported_path: w.path.clone(),
             new_bytes: w.new_bytes.clone(),
         });
     }
@@ -233,7 +395,11 @@ fn write_files(writes: Vec<FileWriteRequest>) -> Result<usize, String> {
         })?;
     }
 
-    Ok(verified.len())
+    let mut hashes = HashMap::new();
+    for v in &verified {
+        hashes.insert(v.reported_path.clone(), fnv1a_hex(&v.new_bytes));
+    }
+    Ok(hashes)
 }
 
 #[cfg(test)]
@@ -244,11 +410,11 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
-    fn loads_quest_lua_files_and_csv_from_quest_folder() {
+    fn loads_from_content_root_with_hardcoded_subpaths() {
         let project_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let quest_folder = project_root.join("Content/Lua/200_GameProgress");
-        let payload = load_quest_sources(quest_folder.to_string_lossy().to_string())
-            .expect("loader should succeed for 200_GameProgress folder");
+        let content_folder = project_root.join("Content");
+        let payload = load_quest_sources(content_folder.to_string_lossy().to_string())
+            .expect("loader should succeed for Content folder");
 
         assert!(
             payload.lua_files.len() >= 20,
@@ -256,25 +422,52 @@ mod tests {
         );
         assert!(payload.lua_files.iter().all(|f| f.bytes.len() > 0));
         let paths: Vec<&str> = payload.lua_files.iter().map(|f| f.path.as_str()).collect();
-        assert!(paths.contains(&"10_Intro/101_Movement.lua"));
-        assert!(paths.contains(&"Content/Lua/190_GameProgress.lua"));
-        assert!(payload.csv_file.is_some());
+        assert!(paths.contains(&"Lua/200_GameProgress/10_Intro/101_Movement.lua"));
+        assert!(paths.contains(&"Lua/190_GameProgress.lua"));
+        let framework_count = paths
+            .iter()
+            .filter(|p| p.ends_with("190_GameProgress.lua"))
+            .count();
+        assert_eq!(framework_count, 1);
+        let csv = payload
+            .csv_file
+            .expect("csv must be found under Localization/");
+        assert_eq!(csv.path, "Localization/NarrativeDialogs.csv");
     }
 
     #[test]
-    fn deduplicates_framework_file_when_opening_lua_root() {
-        let project_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let lua_root = project_root.join("Content/Lua");
-        let payload = load_quest_sources(lua_root.to_string_lossy().to_string())
-            .expect("loader should succeed for Content/Lua folder");
+    fn rejects_folder_without_quest_subfolder() {
+        let dir = temp_project_dir();
+        let res = load_quest_sources(dir.to_string_lossy().to_string());
+        assert!(res.is_err());
+        assert!(res.err().unwrap().contains("Lua/200_GameProgress"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
-        let framework_count = payload
-            .lua_files
+    #[test]
+    fn extracts_catalog_items_with_ids() {
+        let project_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let content_folder = project_root.join("Content");
+        let payload = load_quest_sources(content_folder.to_string_lossy().to_string())
+            .expect("loader should succeed for Content folder");
+
+        assert!(
+            payload.catalog.len() > 80,
+            "expected many catalog items, got {}",
+            payload.catalog.len()
+        );
+        let iron = payload
+            .catalog
             .iter()
-            .filter(|f| f.path == "190_GameProgress.lua")
-            .count();
-        assert_eq!(framework_count, 1);
-        assert!(payload.csv_file.is_some());
+            .find(|c| c.name == "IronIngot")
+            .expect("IronIngot in catalog");
+        assert_eq!(iron.id, 94);
+        let cradle = payload
+            .catalog
+            .iter()
+            .find(|c| c.name == "Cradle_BaseClass")
+            .expect("Cradle_BaseClass in catalog");
+        assert!(cradle.id > 0);
     }
 
     fn temp_project_dir() -> PathBuf {
@@ -302,13 +495,31 @@ mod tests {
             expected_hash: fnv1a_hex(b"old-a"),
             new_bytes: b"new-a".to_vec(),
         }]);
-        assert_eq!(ok.unwrap(), 1);
-        assert_eq!(fs::read(&a).unwrap(), b"new-a");
+        let hashes = ok.unwrap();
+        assert_eq!(hashes.len(), 1);
+        assert_eq!(
+            hashes.get(&a.to_string_lossy().to_string()).unwrap(),
+            &fnv1a_hex(b"new-a")
+        );
+
+        let second = write_files(vec![FileWriteRequest {
+            path: a.to_string_lossy().to_string(),
+            expected_hash: hashes
+                .get(&a.to_string_lossy().to_string())
+                .unwrap()
+                .clone(),
+            new_bytes: b"new-a-2".to_vec(),
+        }]);
+        let hashes2 = second.unwrap();
+        assert_eq!(fs::read(&a).unwrap(), b"new-a-2");
 
         let mixed = write_files(vec![
             FileWriteRequest {
                 path: a.to_string_lossy().to_string(),
-                expected_hash: fnv1a_hex(b"new-a"),
+                expected_hash: hashes2
+                    .get(&a.to_string_lossy().to_string())
+                    .unwrap()
+                    .clone(),
                 new_bytes: b"should-not-write".to_vec(),
             },
             FileWriteRequest {
@@ -318,7 +529,7 @@ mod tests {
             },
         ]);
         assert!(mixed.is_err());
-        assert_eq!(fs::read(&a).unwrap(), b"new-a");
+        assert_eq!(fs::read(&a).unwrap(), b"new-a-2");
         assert_eq!(fs::read(&b).unwrap(), b"old-b");
 
         fs::remove_dir_all(&dir).unwrap();

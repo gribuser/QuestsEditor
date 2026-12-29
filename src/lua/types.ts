@@ -63,15 +63,48 @@ export interface QuestStageInfo {
   riseStateFlags: { values: number[]; tableSpan: SourceSpan; fieldSpan: SourceSpan } | null;
 }
 
+export interface QuestTriggerInfo {
+  section: "StartedOn" | "ProgressOn";
+  eventName: string;
+  eventKeySource: string;
+  entrySpan: SourceSpan;
+  keySpan: SourceSpan;
+  valueSpan: SourceSpan;
+  valueExpr: import("luaparse").Expression;
+}
+
+export interface TriggerSectionInfo {
+  section: "StartedOn" | "ProgressOn";
+  sectionTable: TableContainerInfo | null;
+  triggersTable: TableContainerInfo | null;
+  triggers: QuestTriggerInfo[];
+  hasDelay: boolean;
+  delayRaw: string;
+  delayValueSpan: SourceSpan | null;
+  delayFieldSpan: SourceSpan | null;
+  hasCheckModeAnd: boolean;
+  checkModeAndRaw: string;
+  checkModeAndValueSpan: SourceSpan | null;
+  checkModeAndFieldSpan: SourceSpan | null;
+}
+
 export interface QuestDefinition {
   id: string;
   name: string;
   titleToken: string | null;
   titleTokenSpan: SourceSpan | null;
   hasPlayerQuest: boolean;
+  sourceText: string;
+  branchTableInfo: TableContainerInfo;
   stagesTable: TableContainerInfo | null;
   stages: QuestStageInfo[];
+  triggerSections: {
+    StartedOn: TriggerSectionInfo;
+    ProgressOn: TriggerSectionInfo;
+  };
   startedOnGameProgress: StartedOnLink[];
+  startedOnTriggers: QuestTriggerInfo[];
+  progressOnTriggers: QuestTriggerInfo[];
   sourcePath: string;
   assignmentSpan: SourceSpan;
   keySpan: SourceSpan;

@@ -1,4 +1,4 @@
-import type { QuestDefinition, StartedOnLink } from "../lua/types";
+import type { QuestDefinition, QuestTriggerInfo, StartedOnLink } from "../lua/types";
 
 export interface QuestCardModel {
   id: string;
@@ -7,6 +7,8 @@ export interface QuestCardModel {
   titleToken: string | null;
   sourcePath: string;
   startedOn: StartedOnLink[];
+  startedTriggers: QuestTriggerInfo[];
+  progressTriggers: QuestTriggerInfo[];
 }
 
 export interface QuestEdgeModel {
@@ -34,6 +36,8 @@ export function buildQuestGraph(quests: QuestDefinition[], csvTexts: Map<string,
     titleToken: q.titleToken,
     sourcePath: q.sourcePath,
     startedOn: q.startedOnGameProgress,
+    startedTriggers: q.startedOnTriggers,
+    progressTriggers: q.progressOnTriggers,
   }));
 
   const edges: QuestEdgeModel[] = [];

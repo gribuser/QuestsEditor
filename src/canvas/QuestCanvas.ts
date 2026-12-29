@@ -1,7 +1,9 @@
 import * as dagreModule from "dagre";
 import { cjsDefault } from "../lib/cjsInterop";
 import { DETAILS_PANEL_ZOOM } from "../settings";
-import type { QuestGraphModel } from "../model/questGraph";
+import { triggerStyleFor } from "../model/triggerStyles";
+import type { QuestTriggerInfo } from "../lua/types";
+import type { QuestCardModel, QuestGraphModel } from "../model/questGraph";
 
 const { graphlib, layout } = cjsDefault(dagreModule);
 
@@ -14,10 +16,56 @@ interface CardBox {
 
 const CARD_WIDTH = 290;
 
-function estimateCardHeight(title: string | null, linkCount: number): number {
+export const TAB_WIDTH = 16;
+export const TAB_HEIGHT = 14;
+export const TAB_VGAP = 2;
+export const TRIGGER_GROUP_GAP = TAB_HEIGHT / 2; // half a tab height between StartedOn and ProgressOn groups
+export const TAB_TOP_OFFSET = 6;
+export const TAB_LEFT = -TAB_WIDTH;
+
+export interface TriggerTabPlacement {
+  info: QuestTriggerInfo;
+  top: number;
+  centerOffsetY: number;
+}
+
+export function computeTabPlacements(
+  startedTriggers: readonly QuestTriggerInfo[],
+  progressTriggers: readonly QuestTriggerInfo[],
+): { items: TriggerTabPlacement[]; bottom: number } {
+  const items: TriggerTabPlacement[] = [];
+  let y = TAB_TOP_OFFSET;
+
+  for (const info of startedTriggers) {
+    items.push({ info, top: y, centerOffsetY: y + TAB_HEIGHT / 2 });
+    y += TAB_HEIGHT + TAB_VGAP;
+  }
+
+  if (progressTriggers.length > 0) {
+    if (startedTriggers.length > 0) {
+      const lastBottom = y - TAB_VGAP;
+      y = lastBottom + TRIGGER_GROUP_GAP;
+    } else {
+      y = TAB_TOP_OFFSET;
+    }
+    for (const info of progressTriggers) {
+      items.push({ info, top: y, centerOffsetY: y + TAB_HEIGHT / 2 });
+      y += TAB_HEIGHT + TAB_VGAP;
+    }
+  }
+
+  const last = items[items.length - 1];
+  const bottom = last ? last.top + TAB_HEIGHT : 0;
+  return { items, bottom };
+}
+
+function cardHeightForNode(node: QuestCardModel): number {
   const approxCharsPerLine = 36;
-  const titleLines = title ? Math.max(1, Math.ceil(title.length / approxCharsPerLine)) : 1;
-  return 92 + titleLines * 18 + Math.min(linkCount, 4) * 20;
+  const titleLines = node.title ? Math.max(1, Math.ceil(node.title.length / approxCharsPerLine)) : 1;
+  const bodyH = 92 + titleLines * 18 + Math.min(node.startedOn.length, 4) * 20;
+  const { bottom } = computeTabPlacements(node.startedTriggers, node.progressTriggers);
+  const stripH = bottom > 0 ? bottom + 10 : 0;
+  return Math.max(bodyH, stripH);
 }
 
 export class QuestCanvasView {
@@ -28,12 +76,15 @@ export class QuestCanvasView {
   private readonly detailsPanel: HTMLElement;
   private readonly statusEl: HTMLElement;
   private readonly saveBtn: HTMLButtonElement;
+  private readonly undoBtn: HTMLButtonElement;
+  private readonly redoBtn: HTMLButtonElement;
 
   private graph: QuestGraphModel = { nodes: [], edges: [], missingTargets: [] };
   private boxes = new Map<string, CardBox>();
   private cardEls = new Map<string, HTMLDivElement>();
   private edgeEls = new Map<string, SVGGElement>();
   private dirtyIds = new Set<string>();
+  private startedGpTabOffsets = new Map<string, number>();
 
   private zoom = 1;
   private panX = 40;
@@ -47,12 +98,15 @@ export class QuestCanvasView {
       onReload: () => void;
       onSave: () => void;
       onSelectQuest: (id: string | null) => void;
+      onTriggerTabClick?: (args: { questId: string; section: "StartedOn" | "ProgressOn"; eventName: string }) => void;
+      onUndo?: () => void;
+      onRedo?: () => void;
       onDetailsWidthChange?: (widthPx: number) => void;
     },
   ) {
     this.container.innerHTML = `
       <div class="toolbar">
-        <button id="open-folder-btn" class="icon-btn" type="button" title="Open quests folder" aria-label="Open quests folder">
+        <button id="open-folder-btn" class="icon-btn" type="button" title="Open Content folder" aria-label="Open Content folder">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v2H3V7z"></path>
             <path d="M2 11h19l-2 8H4l-2-8z" fill="currentColor" fill-opacity="0.15"></path>
@@ -69,6 +123,19 @@ export class QuestCanvasView {
             <path d="M5 3h12l4 4v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"></path>
             <path d="M7 3v6h9V3"></path>
             <rect x="7" y="14" width="10" height="7"></rect>
+          </svg>
+        </button>
+        <span class="toolbar-divider"></span>
+        <button id="undo-btn" class="icon-btn" type="button" title="Undo (Ctrl+Z)" aria-label="Undo" disabled>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 14 4 9l5-5"></path>
+            <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5 5.5 5.5 0 0 1-5.5 5.5H11"></path>
+          </svg>
+        </button>
+        <button id="redo-btn" class="icon-btn" type="button" title="Redo (Ctrl+Y)" aria-label="Redo" disabled>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m15 14 5-5-5-5"></path>
+            <path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5 5.5 5.5 0 0 0 9.5 20H13"></path>
           </svg>
         </button>
         <span class="toolbar-divider"></span>
@@ -95,6 +162,8 @@ export class QuestCanvasView {
     this.detailsPanel = this.container.querySelector("#details-panel")!;
     this.statusEl = this.container.querySelector("#status-label")!;
     this.saveBtn = this.container.querySelector("#save-btn")!;
+    this.undoBtn = this.container.querySelector("#undo-btn")!;
+    this.redoBtn = this.container.querySelector("#redo-btn")!;
 
     (this.container.querySelector("#open-folder-btn") as HTMLButtonElement).onclick = () => {
       this.callbacks.onOpenFolder();
@@ -104,6 +173,12 @@ export class QuestCanvasView {
     };
     this.saveBtn.onclick = () => {
       this.callbacks.onSave();
+    };
+    this.undoBtn.onclick = () => {
+      this.callbacks.onUndo?.();
+    };
+    this.redoBtn.onclick = () => {
+      this.callbacks.onRedo?.();
     };
     (this.container.querySelector("#layout-btn") as HTMLButtonElement).onclick = () => {
       this.runAutoLayout();
@@ -159,6 +234,15 @@ export class QuestCanvasView {
     return this.detailsPanel;
   }
 
+  selectQuest(id: string | null): void {
+    if (id !== null && !this.cardEls.has(id)) {
+      return;
+    }
+    this.selectedId = id;
+    this.render();
+    this.callbacks.onSelectQuest(this.selectedId);
+  }
+
   getSelectedId(): string | null {
     return this.selectedId;
   }
@@ -172,6 +256,11 @@ export class QuestCanvasView {
   setStatus(text: string, isError = false): void {
     this.statusEl.textContent = text;
     this.statusEl.classList.toggle("error", isError);
+  }
+
+  setUndoRedoState(canUndo: boolean, canRedo: boolean): void {
+    this.undoBtn.disabled = !canUndo;
+    this.redoBtn.disabled = !canRedo;
   }
 
   setDirtyQuests(ids: Set<string>): void {
@@ -220,6 +309,7 @@ export class QuestCanvasView {
 
     this.cardEls.clear();
     this.edgeEls.clear();
+    this.startedGpTabOffsets.clear();
     this.cardsLayer.innerHTML = "";
     this.svg.innerHTML = `
       <defs>
@@ -255,6 +345,43 @@ export class QuestCanvasView {
         <div class="card-links">${linksHtml}</div>
       `;
       el.title = `${node.sourcePath}\nTitle token: ${node.titleToken ?? "none"}`;
+
+      const { items } = computeTabPlacements(node.startedTriggers, node.progressTriggers);
+      for (const placement of items) {
+        const st = triggerStyleFor(placement.info.eventName);
+        const tab = document.createElement("div");
+        tab.className = "trigger-tab";
+        tab.dataset.section = placement.info.section;
+        tab.dataset.event = placement.info.eventName;
+        tab.style.left = `${TAB_LEFT}px`;
+        tab.style.top = `${placement.top}px`;
+        tab.style.width = `${TAB_WIDTH}px`;
+        tab.style.height = `${TAB_HEIGHT}px`;
+        tab.style.backgroundColor = st.color;
+        tab.style.color = st.textColor;
+        tab.textContent = st.letter;
+        tab.title = `${placement.info.section}: ${placement.info.eventName}`;
+
+        tab.addEventListener("pointerdown", (e) => {
+          e.stopPropagation();
+        });
+        tab.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.selectQuest(node.id);
+          this.callbacks.onTriggerTabClick?.({
+            questId: node.id,
+            section: placement.info.section,
+            eventName: placement.info.eventName,
+          });
+        });
+
+        el.appendChild(tab);
+
+        if (placement.info.section === "StartedOn" && placement.info.eventName === "GameProgress" && !this.startedGpTabOffsets.has(node.id)) {
+          this.startedGpTabOffsets.set(node.id, placement.centerOffsetY);
+        }
+      }
+
       el.addEventListener("pointerdown", (e) => this.startCardDrag(e, node.id));
 
       this.cardsLayer.appendChild(el);
@@ -290,7 +417,7 @@ export class QuestCanvasView {
             x: prev.x,
             y: prev.y,
             width: prev.width,
-            height: estimateCardHeight(node.title, node.startedOn.length),
+            height: cardHeightForNode(node),
           });
         }
       }
@@ -315,7 +442,7 @@ export class QuestCanvasView {
       if (onlyIds && !onlyIds.has(node.id)) {
         continue;
       }
-      const h = estimateCardHeight(node.title, node.startedOn.length);
+      const h = cardHeightForNode(node);
       g.setNode(node.id, { width: CARD_WIDTH, height: h });
     }
     for (const edge of this.graph.edges) {
@@ -366,7 +493,7 @@ export class QuestCanvasView {
           (e) => (e.from === this.selectedId && e.to === id) || (e.to === this.selectedId && e.from === id),
         );
       el.classList.toggle("connected", connected);
-      const dimmed = this.selectedId !== null && this.selectedId !== id && !connected;
+      const dimmed = this.selectedId !== null && this.selectedId !== id && !connected && !dirty;
       el.classList.toggle("dimmed", dimmed);
     }
 
@@ -383,8 +510,9 @@ export class QuestCanvasView {
 
       const sx = s.x + s.width;
       const sy = s.y + s.height / 2;
-      const tx = t.x;
-      const ty = t.y + t.height / 2;
+      const gpOffset = this.startedGpTabOffsets.get(edge.to);
+      const tx = gpOffset !== undefined ? t.x + TAB_LEFT : t.x;
+      const ty = gpOffset !== undefined ? t.y + gpOffset : t.y + t.height / 2;
       const dx = Math.max(45, Math.abs(tx - sx) * 0.5);
       const c1x = sx + dx;
       const c2x = tx - dx;

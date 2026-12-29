@@ -18,6 +18,15 @@ import type { StageDraftValues } from "../lua/fieldPatches";
 import type { LoadedFile, QuestDefinition, TextPatch } from "../lua/types";
 import { quoteLuaString } from "../lua/patch";
 import { buildCsvPatches } from "../data/csv";
+import { buildPoPatches, type PoLanguageSource } from "../po/poFile";
+import { buildCatalogIndex, type CatalogIndex, type CatalogItem } from "../triggers/triggerCatalog";
+import {
+  defaultSectionDraftFromInfo,
+  triggerSectionDraftEqual,
+  type TriggerSectionDraft,
+  validateTriggerSectionDraft,
+} from "../triggers/triggerDraft";
+import { buildQuestTriggerLuaPatches, sectionTriggerDraftDiffersFromInfo } from "../triggers/triggerPatches";
 
 export type { StageDraftValues };
 
@@ -31,6 +40,66 @@ export interface SavePlan {
   writes: FileWriteRequest[];
   errors: string[];
   changedQuestCount: number;
+  plannedTexts: Map<string, string>;
+}
+
+interface SessionSnapshot {
+  stageDrafts: Map<string, StageDraftValues[]>;
+  addedStageDrafts: Map<string, StageDraftValues[]>;
+  removedStageIndices: Map<string, Set<number>>;
+  titleTokenDrafts: Map<string, string>;
+  csvOverrides: Map<string, string>;
+  poOverrides: Map<string, Map<string, string>>;
+  sectionTriggerDrafts: Map<string, { StartedOn: TriggerSectionDraft; ProgressOn: TriggerSectionDraft }>;
+}
+
+function defaultStageDrafts(quest: QuestDefinition): StageDraftValues[] {
+  return quest.stages.map((stage) => ({
+    hintPresent: stage.hint != null,
+    hintTokenText: stage.hint?.token ?? "",
+    dialogue: (stage.dialogue ?? []).map((d, idx) => ({
+      origIndex: idx,
+      present: true,
+      tokenText: d.token ?? "",
+      portraitText: d.portraitZ ? String(d.portraitZ.value) : "0",
+    })),
+    marker3dText: formatInt(stage.marker3d ? stage.marker3d.value : null),
+    iconXText: formatInt(stage.questIcon ? stage.questIcon.x : null),
+    iconYText: formatInt(stage.questIcon ? stage.questIcon.y : null),
+    riseStateFlagsText: formatFlags(stage.riseStateFlags ? stage.riseStateFlags.values : []),
+  }));
+}
+
+function stringSetEqual(a: Set<number>, b: Set<number>): boolean {
+  if (a.size !== b.size) return false;
+  for (const v of a) if (!b.has(v)) return false;
+  return true;
+}
+
+function stageDraftsEqual(a: StageDraftValues, b: StageDraftValues): boolean {
+  if (
+    a.hintPresent !== b.hintPresent ||
+    a.hintTokenText !== b.hintTokenText ||
+    a.marker3dText !== b.marker3dText ||
+    a.iconXText !== b.iconXText ||
+    a.iconYText !== b.iconYText ||
+    a.riseStateFlagsText !== b.riseStateFlagsText ||
+    a.dialogue.length !== b.dialogue.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.dialogue.length; i++) {
+    const da = a.dialogue[i];
+    const db = b.dialogue[i];
+    if (da.origIndex !== db.origIndex || da.present !== db.present || da.tokenText !== db.tokenText || da.portraitText !== db.portraitText) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function stageDraftArrayEqual(a: StageDraftValues[], b: StageDraftValues[]): boolean {
+  return a.length === b.length && a.every((d, i) => stageDraftsEqual(d, b[i]));
 }
 
 function sameNumbers(a: readonly number[], b: readonly number[]): boolean {
@@ -58,37 +127,153 @@ export function questCsvTokens(quest: QuestDefinition): string[] {
 }
 
 export class DraftSession {
-  private readonly stageDrafts = new Map<string, StageDraftValues[]>();
-  private readonly titleTokenDrafts = new Map<string, string>();
-  private readonly csvOverrides = new Map<string, string>();
+  private stageDrafts = new Map<string, StageDraftValues[]>();
+  private titleTokenDrafts = new Map<string, string>();
+  private csvOverrides = new Map<string, string>();
 
-  constructor(private readonly csvOriginal: ReadonlyMap<string, string>) {}
+  private lastSavedStageDrafts = new Map<string, StageDraftValues[]>();
+  private lastSavedAddedStages = new Map<string, StageDraftValues[]>();
+  private lastSavedRemovedIndices = new Map<string, Set<number>>();
+  private lastSavedTitleTokens = new Map<string, string>();
+  private lastSavedCsvTexts: Map<string, string>;
+  private lastWrittenText = new Map<string, string>();
+
+  private past: SessionSnapshot[] = [];
+  private future: SessionSnapshot[] = [];
+  private lastInputKey: string | null = null;
+  private lastInputTime = 0;
+
+  private poOverrides = new Map<string, Map<string, string>>();
+  private lastSavedPoTexts = new Map<string, Map<string, string>>();
+  private sectionTriggerDrafts = new Map<string, { StartedOn: TriggerSectionDraft; ProgressOn: TriggerSectionDraft }>();
+  private lastSavedSectionTriggers = new Map<string, { StartedOn: TriggerSectionDraft; ProgressOn: TriggerSectionDraft }>();
+  private readonly catalogIdx: CatalogIndex;
+  private readonly questNameSet: Set<string>;
+  private readonly filesBySourcePath = new Map<string, LoadedFile>();
+
+  constructor(
+    private readonly csvOriginal: ReadonlyMap<string, string>,
+    private readonly poSources: Map<string, PoLanguageSource> = new Map(),
+    triggerOptions: { catalog?: CatalogItem[]; questNames?: string[]; files?: LoadedFile[] } = {},
+  ) {
+    this.catalogIdx = buildCatalogIndex(triggerOptions.catalog ?? []);
+    this.questNameSet = new Set(triggerOptions.questNames ?? []);
+    for (const f of triggerOptions.files ?? []) {
+      this.filesBySourcePath.set(f.path, f);
+    }
+    this.lastSavedCsvTexts = new Map(csvOriginal);
+    for (const [lang, src] of this.poSources) {
+      this.lastSavedPoTexts.set(lang, this.baselinePoMap(src));
+    }
+  }
+
+  private baselinePoMap(src: PoLanguageSource): Map<string, string> {
+    const m = new Map<string, string>();
+    for (const [token, entry] of src.parsed.entries) {
+      m.set(token, entry.msgstr);
+    }
+    return m;
+  }
+
+  private poBaselineText(lang: string, token: string): string {
+    return this.poSources.get(lang)?.parsed.entries.get(token)?.msgstr ?? "";
+  }
+
+  getTriggerSectionDraft(quest: QuestDefinition, section: "StartedOn" | "ProgressOn"): TriggerSectionDraft {
+    return this.getTriggerSections(quest)[section];
+  }
+
+  private getTriggerSections(quest: QuestDefinition): { StartedOn: TriggerSectionDraft; ProgressOn: TriggerSectionDraft } {
+    let entry = this.sectionTriggerDrafts.get(quest.id);
+    if (!entry) {
+      const fileText = quest.sourceText;
+      entry = {
+        StartedOn: defaultSectionDraftFromInfo(quest.triggerSections.StartedOn, fileText, this.catalogIdx),
+        ProgressOn: defaultSectionDraftFromInfo(quest.triggerSections.ProgressOn, fileText, this.catalogIdx),
+      };
+      this.sectionTriggerDrafts.set(quest.id, entry);
+    }
+    return entry;
+  }
+
+  private getBaselineTriggerSections(quest: QuestDefinition): { StartedOn: TriggerSectionDraft; ProgressOn: TriggerSectionDraft } {
+    const fileText = quest.sourceText;
+    return {
+      StartedOn: defaultSectionDraftFromInfo(quest.triggerSections.StartedOn, fileText, this.catalogIdx),
+      ProgressOn: defaultSectionDraftFromInfo(quest.triggerSections.ProgressOn, fileText, this.catalogIdx),
+    };
+  }
+
+  getTriggerValidationContext() {
+    return { questNames: this.questNameSet, catalogIdx: this.catalogIdx };
+  }
+
+  listPoSources(): PoLanguageSource[] {
+    return [...this.poSources.values()];
+  }
+
+  getPoText(lang: string, token: string): string {
+    return this.poOverrides.get(lang)?.get(token) ?? this.poBaselineText(lang, token);
+  }
+
+  setPoText(lang: string, token: string, value: string): void {
+    let m = this.poOverrides.get(lang);
+    if (value === this.poBaselineText(lang, token)) {
+      if (m) {
+        m.delete(token);
+        if (m.size === 0) this.poOverrides.delete(lang);
+      }
+      return;
+    }
+    if (!m) {
+      m = new Map();
+      this.poOverrides.set(lang, m);
+    }
+    m.set(token, value);
+  }
+
+  getTextForLang(lang: string, token: string): string {
+    return lang === "en" ? this.getCsvText(token) : this.getPoText(lang, token);
+  }
+
+  setTextForLang(lang: string, token: string, value: string): void {
+    if (lang === "en") {
+      this.setCsvText(token, value);
+    } else {
+      this.setPoText(lang, token, value);
+    }
+  }
+
+  private ensureLastSavedFor(quest: QuestDefinition): void {
+    if (!this.lastSavedStageDrafts.has(quest.id)) {
+      this.lastSavedStageDrafts.set(quest.id, defaultStageDrafts(quest));
+    }
+    if (!this.lastSavedAddedStages.has(quest.id)) {
+      this.lastSavedAddedStages.set(quest.id, []);
+    }
+    if (!this.lastSavedRemovedIndices.has(quest.id)) {
+      this.lastSavedRemovedIndices.set(quest.id, new Set());
+    }
+    if (!this.lastSavedTitleTokens.has(quest.id)) {
+      this.lastSavedTitleTokens.set(quest.id, quest.titleToken ?? "");
+    }
+    if (!this.lastSavedSectionTriggers.has(quest.id)) {
+      this.lastSavedSectionTriggers.set(quest.id, this.getBaselineTriggerSections(quest));
+    }
+  }
 
   getStageDrafts(quest: QuestDefinition): StageDraftValues[] {
     let drafts = this.stageDrafts.get(quest.id);
     if (!drafts) {
-      drafts = quest.stages.map((stage) => ({
-        hintPresent: stage.hint != null,
-        hintTokenText: stage.hint?.token ?? "",
-        dialogue: (stage.dialogue ?? []).map((d, idx) => ({
-          origIndex: idx,
-          present: true,
-          tokenText: d.token ?? "",
-          portraitText: d.portraitZ ? String(d.portraitZ.value) : "0",
-        })),
-        marker3dText: formatInt(stage.marker3d ? stage.marker3d.value : null),
-        iconXText: formatInt(stage.questIcon ? stage.questIcon.x : null),
-        iconYText: formatInt(stage.questIcon ? stage.questIcon.y : null),
-        riseStateFlagsText: formatFlags(stage.riseStateFlags ? stage.riseStateFlags.values : []),
-      }));
+      drafts = defaultStageDrafts(quest);
       this.stageDrafts.set(quest.id, drafts);
     }
     return drafts;
   }
 
-  private readonly removedStageIndices = new Map<string, Set<number>>();
+  private removedStageIndices = new Map<string, Set<number>>();
 
-  private readonly addedStageDrafts = new Map<string, StageDraftValues[]>();
+  private addedStageDrafts = new Map<string, StageDraftValues[]>();
 
   getAddedStageDrafts(quest: QuestDefinition): StageDraftValues[] {
     let list = this.addedStageDrafts.get(quest.id);
@@ -202,7 +387,7 @@ export class DraftSession {
     return deriveNumParamsFromFlags(flagLists);
   }
 
-  isQuestDirty(quest: QuestDefinition): boolean {
+  private questDiffersFromBaseline(quest: QuestDefinition): boolean {
     if (this.getAddedStageDrafts(quest).length > 0) {
       return true;
     }
@@ -224,6 +409,18 @@ export class DraftSession {
     const related = new Set([...questCsvTokens(quest), ...this.currentReferencedTokens(quest)]);
     for (const token of related) {
       if (this.getCsvText(token) !== (this.csvOriginal.get(token) ?? "")) {
+        return true;
+      }
+      for (const lang of this.poSources.keys()) {
+        if (this.getPoText(lang, token) !== this.poBaselineText(lang, token)) {
+          return true;
+        }
+      }
+    }
+    const fileText = quest.sourceText;
+    const secDrafts = this.getTriggerSections(quest);
+    for (const secName of ["StartedOn", "ProgressOn"] as const) {
+      if (sectionTriggerDraftDiffersFromInfo(quest.triggerSections[secName], secDrafts[secName], fileText, this.catalogIdx)) {
         return true;
       }
     }
@@ -349,6 +546,157 @@ export class DraftSession {
     }
   }
 
+  isQuestDirty(quest: QuestDefinition): boolean {
+    this.ensureLastSavedFor(quest);
+    const savedRemoved = this.lastSavedRemovedIndices.get(quest.id)!;
+    if (!stringSetEqual(this.removedStageIndices.get(quest.id) ?? new Set(), savedRemoved)) {
+      return true;
+    }
+    if (!stageDraftArrayEqual(this.getAddedStageDrafts(quest), this.lastSavedAddedStages.get(quest.id)!)) {
+      return true;
+    }
+    const curStages = this.getStageDrafts(quest);
+    const savedStages = this.lastSavedStageDrafts.get(quest.id)!;
+    if (!stageDraftArrayEqual(curStages, savedStages)) {
+      return true;
+    }
+    if (this.getTitleTokenDraft(quest) !== this.lastSavedTitleTokens.get(quest.id)) {
+      return true;
+    }
+    const related = new Set([...questCsvTokens(quest), ...this.currentReferencedTokens(quest)]);
+    for (const token of related) {
+      const savedVal = this.lastSavedCsvTexts.get(token) ?? (this.csvOriginal.get(token) ?? "");
+      if (this.getCsvText(token) !== savedVal) {
+        return true;
+      }
+      for (const lang of this.poSources.keys()) {
+        const savedPo = this.lastSavedPoTexts.get(lang)?.get(token) ?? this.poBaselineText(lang, token);
+        if (this.getPoText(lang, token) !== savedPo) {
+          return true;
+        }
+      }
+    }
+    const curTrig = this.getTriggerSections(quest);
+    const savedTrig = this.lastSavedSectionTriggers.get(quest.id) ?? this.getBaselineTriggerSections(quest);
+    if (
+      !triggerSectionDraftEqual(curTrig.StartedOn, savedTrig.StartedOn) ||
+      !triggerSectionDraftEqual(curTrig.ProgressOn, savedTrig.ProgressOn)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  get canUndo(): boolean {
+    return this.past.length > 0;
+  }
+
+  get canRedo(): boolean {
+    return this.future.length > 0;
+  }
+
+  private takeSnapshot(): SessionSnapshot {
+    return {
+      stageDrafts: structuredClone(this.stageDrafts),
+      addedStageDrafts: structuredClone(this.addedStageDrafts),
+      removedStageIndices: structuredClone(this.removedStageIndices),
+      titleTokenDrafts: structuredClone(this.titleTokenDrafts),
+      csvOverrides: structuredClone(this.csvOverrides),
+      poOverrides: structuredClone(this.poOverrides),
+      sectionTriggerDrafts: structuredClone(this.sectionTriggerDrafts),
+    };
+  }
+
+  private restoreSnapshot(snap: SessionSnapshot): void {
+    this.stageDrafts = structuredClone(snap.stageDrafts);
+    this.addedStageDrafts = structuredClone(snap.addedStageDrafts);
+    this.removedStageIndices = structuredClone(snap.removedStageIndices);
+    this.titleTokenDrafts = structuredClone(snap.titleTokenDrafts);
+    this.csvOverrides = structuredClone(snap.csvOverrides);
+    this.poOverrides = structuredClone(snap.poOverrides);
+    this.sectionTriggerDrafts = structuredClone(snap.sectionTriggerDrafts);
+    this.lastInputKey = null;
+  }
+
+  checkpoint(): void {
+    this.past.push(this.takeSnapshot());
+    this.future.length = 0;
+    this.lastInputKey = null;
+  }
+
+  checkpointForInput(key: string): void {
+    const now = Date.now();
+    if (this.lastInputKey === key && now - this.lastInputTime < 1500) {
+      this.lastInputTime = now;
+      return;
+    }
+    this.checkpoint();
+    this.lastInputKey = key;
+    this.lastInputTime = now;
+  }
+
+  undo(): boolean {
+    if (this.past.length === 0) {
+      return false;
+    }
+    this.future.push(this.takeSnapshot());
+    const prev = this.past.pop()!;
+    this.restoreSnapshot(prev);
+    return true;
+  }
+
+  redo(): boolean {
+    if (this.future.length === 0) {
+      return false;
+    }
+    this.past.push(this.takeSnapshot());
+    const next = this.future.pop()!;
+    this.restoreSnapshot(next);
+    return true;
+  }
+
+  markSaved(
+    files: LoadedFile[],
+    csvFile: LoadedFile | null,
+    hashesByAbsPath: Record<string, string>,
+    plannedTexts: Map<string, string>,
+  ): void {
+    for (const f of files) {
+      const h = hashesByAbsPath[f.absPath];
+      if (h) f.hash = h;
+    }
+    if (csvFile) {
+      const h = hashesByAbsPath[csvFile.absPath];
+      if (h) csvFile.hash = h;
+    }
+    for (const src of this.poSources.values()) {
+      const h = hashesByAbsPath[src.file.absPath];
+      if (h) src.file.hash = h;
+    }
+    for (const [p, text] of plannedTexts) {
+      this.lastWrittenText.set(p, text);
+    }
+
+    this.lastSavedStageDrafts = structuredClone(this.stageDrafts);
+    this.lastSavedAddedStages = structuredClone(this.addedStageDrafts);
+    this.lastSavedRemovedIndices = structuredClone(this.removedStageIndices);
+    this.lastSavedTitleTokens = structuredClone(this.titleTokenDrafts);
+    const csvTexts = new Map(this.csvOriginal);
+    for (const k of this.csvOverrides.keys()) {
+      csvTexts.set(k, this.getCsvText(k));
+    }
+    this.lastSavedCsvTexts = csvTexts;
+    this.lastSavedSectionTriggers = structuredClone(this.sectionTriggerDrafts);
+    this.lastSavedPoTexts = new Map();
+    for (const [lang, src] of this.poSources) {
+      const m = this.baselinePoMap(src);
+      for (const token of (this.poOverrides.get(lang) ?? new Map()).keys()) {
+        m.set(token, this.getPoText(lang, token));
+      }
+      this.lastSavedPoTexts.set(lang, m);
+    }
+  }
+
   dirtyQuestIds(quests: readonly QuestDefinition[]): Set<string> {
     const ids = new Set<string>();
     for (const q of quests) {
@@ -363,10 +711,13 @@ export class DraftSession {
     const errors: string[] = [];
     const filesByPath = new Map(files.map((f) => [f.path, f]));
     const luaPatches = new Map<string, TextPatch[]>();
+    for (const f of files) {
+      luaPatches.set(f.path, []);
+    }
     const dirtyQuestIds = this.dirtyQuestIds(quests);
 
     for (const quest of quests) {
-      if (!dirtyQuestIds.has(quest.id)) {
+      if (!this.questDiffersFromBaseline(quest)) {
         continue;
       }
       const file = filesByPath.get(quest.sourcePath);
@@ -392,6 +743,13 @@ export class DraftSession {
       addedDrafts.forEach((d, j) => {
         perQuestErrors.push(...validateStageDraft(makeEmptyStageInfo(quest.stages.length + j), d, `${quest.id} → new stage ${j + 1}`).errors);
       });
+
+      const secDraftsForQuest = this.getTriggerSections(quest);
+      for (const secName of ["StartedOn", "ProgressOn"] as const) {
+        if (sectionTriggerDraftDiffersFromInfo(quest.triggerSections[secName], secDraftsForQuest[secName], file.text, this.catalogIdx)) {
+          perQuestErrors.push(...validateTriggerSectionDraft(`${quest.id} → ${secName}`, secDraftsForQuest[secName], this.getTriggerValidationContext()));
+        }
+      }
 
       if (perQuestErrors.length > 0) {
         errors.push(...perQuestErrors);
@@ -429,11 +787,10 @@ export class DraftSession {
         );
       }
 
-      if (patches.length > 0) {
-        const existing = luaPatches.get(file.path) ?? [];
-        existing.push(...patches);
-        luaPatches.set(file.path, existing);
-      }
+      const existing = luaPatches.get(file.path) ?? [];
+      existing.push(...patches);
+      existing.push(...buildQuestTriggerLuaPatches(quest, secDraftsForQuest, file.text, this.catalogIdx));
+      luaPatches.set(file.path, existing);
     }
 
     let csvPatches: TextPatch[] = [];
@@ -444,7 +801,7 @@ export class DraftSession {
       list.filter((x): x is string => !!x);
 
     for (const q of quests) {
-      if (!dirtyQuestIds.has(q.id)) {
+      if (!this.questDiffersFromBaseline(q)) {
         continue;
       }
       const origTokens = cleanList([
@@ -490,14 +847,40 @@ export class DraftSession {
     }
 
     if (errors.length > 0) {
-      return { writes: [], errors, changedQuestCount: dirtyQuestIds.size };
+      return { writes: [], errors, changedQuestCount: dirtyQuestIds.size, plannedTexts: new Map() };
+    }
+
+    const poWrites: FileWriteRequest[] = [];
+    const poPlanned = new Map<string, string>();
+    for (const src of this.poSources.values()) {
+      const desired = new Map(this.poOverrides.get(src.lang) ?? new Map());
+      const poPatches = buildPoPatches(
+        src.file.text,
+        src.parsed,
+        desired,
+        (tok) => this.getCsvText(tok),
+        src.file.text.includes("\r\n") ? "\r\n" : "\n",
+      );
+      const patchedPo = applyPatches(src.file.text, poPatches);
+      poPlanned.set(src.file.absPath, patchedPo);
+      const refOnDisk = this.lastWrittenText.get(src.file.absPath) ?? src.file.text;
+      if (patchedPo !== refOnDisk) {
+        poWrites.push({
+          path: src.file.absPath,
+          expectedHash: src.file.hash,
+          newBytes: Array.from(encodeLuaFile({ ...src.file, text: patchedPo })),
+        });
+      }
     }
 
     const writes: FileWriteRequest[] = [];
+    const plannedTexts = new Map<string, string>();
     for (const [path, patches] of luaPatches) {
       const file = filesByPath.get(path)!;
       const patchedText = applyPatches(file.text, patches);
-      if (patchedText !== file.text) {
+      plannedTexts.set(file.absPath, patchedText);
+      const referenceOnDisk = this.lastWrittenText.get(file.absPath) ?? file.text;
+      if (patchedText !== referenceOnDisk) {
         writes.push({
           path: file.absPath,
           expectedHash: file.hash,
@@ -506,9 +889,11 @@ export class DraftSession {
       }
     }
 
-    if (csvFile && csvPatches.length > 0) {
+    if (csvFile) {
       const patchedCsv = applyPatches(csvFile.text, csvPatches);
-      if (patchedCsv !== csvFile.text) {
+      plannedTexts.set(csvFile.absPath, patchedCsv);
+      const referenceOnDisk = this.lastWrittenText.get(csvFile.absPath) ?? csvFile.text;
+      if (patchedCsv !== referenceOnDisk) {
         writes.push({
           path: csvFile.absPath,
           expectedHash: csvFile.hash,
@@ -517,6 +902,11 @@ export class DraftSession {
       }
     }
 
-    return { writes, errors: [], changedQuestCount: dirtyQuestIds.size };
+    return {
+      writes: [...writes, ...poWrites],
+      errors: [],
+      changedQuestCount: dirtyQuestIds.size,
+      plannedTexts: new Map([...plannedTexts, ...poPlanned]),
+    };
   }
 }

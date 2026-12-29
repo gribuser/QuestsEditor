@@ -9,7 +9,8 @@ import { buildQuestGraph } from "../model/questGraph";
 import { DraftSession } from "../model/draftStore";
 import { QuestCanvasView } from "../canvas/QuestCanvas";
 import { DetailsPanelView } from "../ui/DetailsPanel";
-import type { QuestDefinition } from "../lua/types";
+import type { LoadedFile, QuestDefinition } from "../lua/types";
+import { parsePoFile, type PoLanguageSource } from "../po/poFile";
 
 beforeAll(() => {
   (HTMLElement.prototype as unknown as { setPointerCapture: () => void }).setPointerCapture = () => {};
@@ -115,5 +116,82 @@ describe("UI integration render smoke test", () => {
     const splitter = container.querySelector<HTMLElement>("#details-splitter")!;
     splitter.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 600 }));
     splitter.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 550 }));
+  });
+});
+
+describe("isStringEditingTarget routing for Ctrl+Z / Ctrl+Y", () => {
+  it("returns true for string fields (input/textarea) and false for buttons/cards/summary/body", async () => {
+    const { isStringEditingTarget } = await import("../ui/focusUtils");
+    const textInput = document.createElement("input");
+    textInput.type = "text";
+    const ta = document.createElement("textarea");
+    const btn = document.createElement("button");
+    const card = document.createElement("div");
+
+    document.body.append(textInput, ta, btn, card);
+    expect(isStringEditingTarget(textInput)).toBe(true);
+    expect(isStringEditingTarget(ta)).toBe(true);
+    expect(isStringEditingTarget(btn)).toBe(false);
+    expect(isStringEditingTarget(card)).toBe(false);
+
+    // When focus is on body (clicked card), body check consults activeElement
+    btn.focus();
+    expect(isStringEditingTarget(document.body)).toBe(false);
+    ta.focus();
+    expect(isStringEditingTarget(document.body)).toBe(true);
+    ta.remove();
+    textInput.remove();
+    btn.remove();
+    card.remove();
+  });
+});
+
+describe("Localization language tabs on text fields", () => {
+  it("shows EN and RU tabs on Title, Hint and Replica fields, switches text and edits only msgstr on RU tab", () => {
+    const projectRoot = resolve(process.cwd(), "..");
+    const poRaw = new Uint8Array(readFileSync(join(projectRoot, "Content/Localization/Primitive/ru-RU/Primitive.po")));
+    const poFile: LoadedFile = {
+      ...decodeLuaFile("Localization/Primitive/ru-RU/Primitive.po", poRaw),
+      absPath: "C:/Work/Primitive/Content/Localization/Primitive/ru-RU/Primitive.po",
+      hash: "po-h0",
+    };
+    const poSrc: PoLanguageSource = { lang: "ru-RU", label: "RU", file: poFile, parsed: parsePoFile(poFile.text) };
+
+    const { quests, csv } = loadReal();
+    const newPanel = document.createElement("div");
+    document.body.appendChild(newPanel);
+    const session = new DraftSession(csv, new Map([["ru-RU", poSrc]]));
+    const details = new DetailsPanelView(newPanel, () => session, () => {}, () => quests);
+    const q120 = quests.find((q) => q.id === "Intro.120")!;
+    details.render(q120);
+
+    const tabGroups = newPanel.querySelectorAll(".lang-tabs");
+    expect(tabGroups.length).toBeGreaterThanOrEqual(3);
+
+    const firstTabs = [...tabGroups[0].querySelectorAll<HTMLButtonElement>(".lang-tab-btn")];
+    expect(firstTabs.map((b) => b.textContent)).toEqual(["EN", "RU"]);
+
+    const hintLabel = [...newPanel.querySelectorAll<HTMLElement>("label.field-label")].find((l) => l.textContent === "Hint")!;
+    const hintRow = hintLabel.parentElement!;
+    const hintTabs = [...hintRow.querySelectorAll<HTMLButtonElement>(".lang-tab-btn")];
+    const hintTa = hintRow.parentElement!.querySelector("textarea")!;
+    const hintToken = q120.stages[0].hint!.token!;
+    const ruExpected = poSrc.parsed.entries.get(hintToken)?.msgstr ?? "";
+
+    expect(hintTabs[0].classList.contains("active")).toBe(true);
+    hintTabs[1].click();
+    expect(hintTa.dataset.lang).toBe("ru-RU");
+    expect(hintTa.value).toBe(ruExpected);
+    if (ruExpected === "") { expect(hintTa.placeholder.length).toBeGreaterThan(0); }
+
+    hintTa.value = "Редактированная русская подсказка";
+    hintTa.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(session.getPoText("ru-RU", hintToken)).toBe("Редактированная русская подсказка");
+    expect(session.getCsvText(hintToken)).toContain("Select");
+    expect(session.isQuestDirty(q120)).toBe(true);
+
+    hintTabs[0].click();
+    expect(hintTa.value).toBe(session.getCsvText(hintToken));
+    expect(hintTa.value).not.toContain("Редактированная");
   });
 });

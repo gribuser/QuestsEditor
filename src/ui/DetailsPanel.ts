@@ -2,8 +2,31 @@ import type { QuestDefinition, QuestStageInfo } from "../lua/types";
 import { isValidTokenText, makeEmptyStageInfo, parseFlagsInput } from "../lua/fieldPatches";
 import type { DraftSession, StageDraftValues } from "../model/draftStore";
 import { showConfirmModal } from "./modal";
+import { triggerStyleFor } from "../model/triggerStyles";
+import {
+  CATALOG_DATALIST_ID,
+  INTERACTION_STAGES,
+  INVENTORY_NATURE_NAMES,
+  QUEST_NAMES_DATALIST_ID,
+  TRIGGER_EVENT_NAMES,
+  resolveCatalogChoice,
+  UI_CLICK_BLOCKS,
+} from "../triggers/triggerCatalog";
+import {
+  defaultValueDraftForEvent,
+  isSingleLuaTable,
+  type TriggerFilterDraft,
+  type TriggerValueDraft,
+} from "../triggers/triggerDraft";
+
+function isNativeHistoryInput(e: Event): boolean {
+  const it = (e as InputEvent).inputType;
+  return typeof it === "string" && it.startsWith("history");
+}
 
 export class DetailsPanelView {
+  private readonly fieldLang = new Map<string, string>();
+  triggerTabTarget: { section: "StartedOn" | "ProgressOn"; eventName: string } | null = null;
   constructor(
     private readonly root: HTMLElement,
     private readonly sessionGetter: () => DraftSession,
@@ -35,6 +58,49 @@ export class DetailsPanelView {
     (header.querySelector(".details-source") as HTMLElement).textContent = quest.sourcePath;
     this.root.appendChild(header);
 
+    if (quest.titleToken !== null) {
+      const titleSection = document.createElement("section");
+      titleSection.className = "details-section";
+      const labelRow = document.createElement("div");
+      labelRow.className = "field-label-row";
+
+      const titleTa = this.makeCsvTextarea(() => session.getTitleTokenDraft(quest).trim(), 2, session);
+
+      const tokenInput = this.makeTokenInput(session.getTitleTokenDraft(quest), session, "token:title:" + quest.id, (val, prev) => {
+        session.handleTokenFieldChange(prev, val);
+        session.setTitleTokenDraft(quest, val);
+        titleTa.value = session.getTextForLang(titleTa.dataset.lang || "en", val.trim());
+        this.onDraftChanged();
+      });
+
+      labelRow.appendChild(tokenInput);
+      this.attachLangTabs(labelRow, titleTa, "title:" + quest.id, () => session.getTitleTokenDraft(quest).trim(), session);
+      titleSection.appendChild(labelRow);
+      titleSection.appendChild(titleTa);
+      this.root.appendChild(titleSection);
+    }
+
+    const makeOuterSpoiler = (title: string, id: string): { details: HTMLDetailsElement; body: HTMLDivElement } => {
+      const d = document.createElement("details");
+      d.className = "details-spoiler";
+      d.open = true;
+      d.id = id;
+      const sum = document.createElement("summary");
+      sum.className = "outer-summary";
+      sum.textContent = title;
+      const body = document.createElement("div");
+      body.className = "spoiler-body";
+      d.append(sum, body);
+      return { details: d, body };
+    };
+
+    const startedOnSpoiler = makeOuterSpoiler("StartedOn", "spoiler-started-on");
+    const progressOnSpoiler = makeOuterSpoiler("ProgressOn", "spoiler-progress-on");
+    this.root.appendChild(startedOnSpoiler.details);
+    this.root.appendChild(progressOnSpoiler.details);
+    this.renderTriggerSection(startedOnSpoiler.body, quest, "StartedOn", session);
+    this.renderTriggerSection(progressOnSpoiler.body, quest, "ProgressOn", session);
+
     if (!quest.hasPlayerQuest) {
       const note = document.createElement("p");
       note.className = "muted-note";
@@ -43,40 +109,19 @@ export class DetailsPanelView {
       return;
     }
 
-    if (quest.titleToken !== null) {
-      const titleSection = document.createElement("section");
-      titleSection.className = "details-section";
-      const labelRow = document.createElement("div");
-      labelRow.className = "field-label-row";
+    const stagesSpoiler = makeOuterSpoiler("Stages", "spoiler-stages");
+    this.root.appendChild(stagesSpoiler.details);
+    const stagesContainer = stagesSpoiler.body;
 
-      const titleTa = this.makeCsvTextarea(() => session.getTitleTokenDraft(quest).trim(), 2, session);
-      titleTa.value = session.getCsvText(session.getTitleTokenDraft(quest).trim());
-
-      const tokenInput = this.makeTokenInput(session.getTitleTokenDraft(quest), (val, prev) => {
-        session.handleTokenFieldChange(prev, val);
-        session.setTitleTokenDraft(quest, val);
-        titleTa.value = session.getCsvText(val.trim());
-        this.onDraftChanged();
-      });
-
-      labelRow.appendChild(tokenInput);
-      titleSection.appendChild(labelRow);
-      titleSection.appendChild(titleTa);
-      const csvNote = document.createElement("div");
-      csvNote.className = "field-hint";
-      csvNote.textContent = "Text stored in NarrativeDialogs.csv";
-      titleSection.appendChild(csvNote);
-      this.root.appendChild(titleSection);
-    }
-
-    if (quest.stages.length === 0) {
+    if (quest.stages.length === 0 && session.getAddedStageDrafts(quest).length === 0) {
       const none = document.createElement("p");
       none.className = "muted-note";
       none.textContent = "No stages in PlayerQuest.Stages.";
-      this.root.appendChild(none);
+      stagesContainer.appendChild(none);
     }
 
     const drafts = session.getStageDrafts(quest);
+    let displayedRowNum = 0;
 
     const renderStageBlock = (
       stage: QuestStageInfo,
@@ -84,6 +129,8 @@ export class DetailsPanelView {
       isAdded: boolean,
       addedIdx: number,
     ): HTMLElement => {
+      displayedRowNum++;
+      const rowNumber = displayedRowNum;
       const pendingRemoval = !isAdded && session.isStageRemoved(quest, stage.index);
       const block = document.createElement("section");
       block.className = pendingRemoval ? "stage-block stage-pending-removal" : "stage-block";
@@ -96,6 +143,7 @@ export class DetailsPanelView {
       removeBtn.addEventListener("click", () => {
         if (isAdded) {
           showConfirmModal("Remove stage?", "Remove stage?", () => {
+            session.checkpoint();
             session.removeAddedStageDraft(quest, addedIdx);
             this.render(quest);
             this.onDraftChanged();
@@ -103,12 +151,14 @@ export class DetailsPanelView {
           return;
         }
         if (session.isStageRemoved(quest, stage.index)) {
+          session.checkpoint();
           session.cancelStageRemoval(quest, stage.index);
           this.render(quest);
           this.onDraftChanged();
           return;
         }
         showConfirmModal("Remove stage?", "Remove stage?", () => {
+          session.checkpoint();
           session.removeStage(quest, stage.index);
           this.render(quest);
           this.onDraftChanged();
@@ -116,11 +166,41 @@ export class DetailsPanelView {
       });
       block.appendChild(removeBtn);
 
+      const detailsEl = document.createElement("details");
+      detailsEl.className = "stage-details";
+      const summaryEl = document.createElement("summary");
+      summaryEl.className = "stage-summary";
+      const summaryTokensEl = document.createElement("span");
+      summaryTokensEl.className = "stage-summary-tokens";
+      const rowSpan = document.createElement("span");
+      rowSpan.className = "stage-summary-num";
+      rowSpan.textContent = rowNumber + ". ";
+
+      const computeTokensText = () => {
+        const toks: string[] = [];
+        if (draft.hintPresent && draft.hintTokenText.trim()) {
+          toks.push(draft.hintTokenText.trim());
+        }
+        for (const rd of draft.dialogue) {
+          if (rd.present && rd.tokenText.trim()) {
+            toks.push(rd.tokenText.trim());
+          }
+        }
+        summaryTokensEl.textContent = toks.join(", ");
+      };
+      computeTokensText();
+      summaryEl.append(rowSpan, summaryTokensEl);
+
+      const content = document.createElement("div");
+      content.className = "stage-content";
+      detailsEl.append(summaryEl, content);
+      block.appendChild(detailsEl);
+
       if (pendingRemoval) {
         const note = document.createElement("div");
         note.className = "stage-pending-note";
         note.textContent = "Marked for removal — applies on Save";
-        block.appendChild(note);
+        content.appendChild(note);
       }
 
       // Hint: create/remove in draft (applied on Save), editable token and CSV text
@@ -135,27 +215,29 @@ export class DetailsPanelView {
         labelRow.appendChild(label);
 
         const hintTa = this.makeCsvTextarea(() => draft.hintTokenText.trim(), 3, session);
-        hintTa.value = session.getCsvText(draft.hintTokenText.trim());
 
-        const tokenInput = this.makeTokenInput(draft.hintTokenText, (val, prev) => {
+        const tokenInput = this.makeTokenInput(draft.hintTokenText, session, "token:hint:" + quest.id + ":" + stage.index, (val, prev) => {
           session.handleTokenFieldChange(prev, val);
           draft.hintTokenText = val;
-          hintTa.value = session.getCsvText(val.trim());
+          hintTa.value = session.getTextForLang(hintTa.dataset.lang || "en", val.trim());
+          computeTokensText();
           this.onDraftChanged();
         });
         labelRow.appendChild(tokenInput);
 
         const removeHintBtn = this.makeSmallActionButton("×", "hint-remove-btn", "Remove Hint");
         removeHintBtn.addEventListener("click", () => {
+          session.checkpoint();
           draft.hintPresent = false;
           this.render(quest);
           this.onDraftChanged();
         });
         labelRow.appendChild(removeHintBtn);
 
+        this.attachLangTabs(labelRow, hintTa, "hint:" + quest.id + ":" + stage.index, () => draft.hintTokenText.trim(), session);
         hintWrap.appendChild(labelRow);
         hintWrap.appendChild(hintTa);
-        block.appendChild(hintWrap);
+        content.appendChild(hintWrap);
       } else {
         const hintWrap = document.createElement("div");
         hintWrap.className = "field-group";
@@ -180,6 +262,7 @@ export class DetailsPanelView {
 
         const addHintBtn = this.makeSmallActionButton("+", "hint-add-btn", "Add Hint");
         addHintBtn.addEventListener("click", () => {
+          session.checkpoint();
           if (stage.hint && draft.hintTokenText === (stage.hint.token ?? "")) {
             draft.hintTokenText = stage.hint.token ?? "";
           } else if (!stage.hint || !draft.hintTokenText) {
@@ -191,10 +274,10 @@ export class DetailsPanelView {
         });
         labelRow.appendChild(addHintBtn);
         hintWrap.appendChild(labelRow);
-        block.appendChild(hintWrap);
+        content.appendChild(hintWrap);
       }
 
-      block.appendChild(this.makeDivider());
+      content.appendChild(this.makeDivider());
 
       // Dialogue (editable token + editable PortraitIcon third number + CSV text)
       if (draft.dialogue.length === 0) {
@@ -210,13 +293,14 @@ export class DetailsPanelView {
         noneLabel.textContent = "none";
         const addFirstBtn = this.makeSmallActionButton("+", "hint-add-btn", "Add replica");
         addFirstBtn.addEventListener("click", () => {
+          session.checkpoint();
           session.addReplicaDraftToStage(draft, quest);
           this.render(quest);
           this.onDraftChanged();
         });
         labelRow.append(label, noneLabel, addFirstBtn);
         dlgWrap.appendChild(labelRow);
-        block.appendChild(dlgWrap);
+        content.appendChild(dlgWrap);
       } else {
         draft.dialogue.forEach((d, dlgIdx) => {
           const dlgGroup = document.createElement("div");
@@ -237,13 +321,14 @@ export class DetailsPanelView {
 
             const restoreBtn = this.makeSmallActionButton("+", "hint-add-btn", "Restore replica");
             restoreBtn.addEventListener("click", () => {
+              session.checkpoint();
               d.present = true;
               this.render(quest);
               this.onDraftChanged();
             });
             labelRow.appendChild(restoreBtn);
             dlgGroup.appendChild(labelRow);
-            block.appendChild(dlgGroup);
+            content.appendChild(dlgGroup);
             return;
           }
 
@@ -252,12 +337,13 @@ export class DetailsPanelView {
             3,
             session,
           );
-          dlgTa.value = session.getCsvText(d.tokenText.trim());
+          dlgTa.value = session.getTextForLang(dlgTa.dataset.lang || "en", d.tokenText.trim());
 
-          const tokenInput = this.makeTokenInput(d.tokenText, (val, prev) => {
+          const tokenInput = this.makeTokenInput(d.tokenText, session, "token:rep:" + quest.id + ":" + stage.index + ":" + dlgIdx, (val, prev) => {
             session.handleTokenFieldChange(prev, val);
             d.tokenText = val;
-            dlgTa.value = session.getCsvText(val.trim());
+            dlgTa.value = session.getTextForLang(dlgTa.dataset.lang || "en", val.trim());
+            computeTokensText();
             this.onDraftChanged();
           });
           labelRow.appendChild(tokenInput);
@@ -273,7 +359,10 @@ export class DetailsPanelView {
           pInput.className = "text-input portrait-input";
           pInput.title = "PortraitIcon third value (first two numbers preserved on write)";
           pInput.value = d.portraitText;
-          pInput.addEventListener("input", () => {
+          pInput.addEventListener("input", (e) => {
+            if (!isNativeHistoryInput(e)) {
+              session.checkpointForInput("portrait:" + quest.id + ":" + stage.index + ":" + dlgIdx);
+            }
             d.portraitText = pInput.value;
             const ok = /^-?\d+$/.test(pInput.value.trim());
             pInput.classList.toggle("invalid", !ok);
@@ -284,6 +373,7 @@ export class DetailsPanelView {
 
           const removeReplicaBtn = this.makeSmallActionButton("×", "hint-remove-btn", "Remove replica");
           removeReplicaBtn.addEventListener("click", () => {
+            session.checkpoint();
             if (d.origIndex === null) {
               draft.dialogue.splice(dlgIdx, 1);
             } else {
@@ -294,9 +384,16 @@ export class DetailsPanelView {
           });
           labelRow.appendChild(removeReplicaBtn);
 
+          this.attachLangTabs(
+            labelRow,
+            dlgTa,
+            "dlg:" + quest.id + ":" + stage.index + ":" + dlgIdx,
+            () => (draft.dialogue[dlgIdx]?.tokenText ?? "").trim(),
+            session,
+          );
           dlgGroup.appendChild(labelRow);
           dlgGroup.appendChild(dlgTa);
-          block.appendChild(dlgGroup);
+          content.appendChild(dlgGroup);
         });
 
         const addReplicaBtn = document.createElement("button");
@@ -304,14 +401,15 @@ export class DetailsPanelView {
         addReplicaBtn.className = "add-stage-btn add-replica-btn";
         addReplicaBtn.textContent = "Add replica";
         addReplicaBtn.addEventListener("click", () => {
+          session.checkpoint();
           session.addReplicaDraftToStage(draft, quest);
           this.render(quest);
           this.onDraftChanged();
         });
-        block.appendChild(addReplicaBtn);
+        content.appendChild(addReplicaBtn);
       }
 
-      block.appendChild(this.makeDivider());
+      content.appendChild(this.makeDivider());
 
       // RiseStateFlags
       const flagsGroup = this.makeFieldGroup("RiseStateFlags", "comma-separated");
@@ -322,7 +420,10 @@ export class DetailsPanelView {
       flagsInput.value = draft.riseStateFlagsText;
       const flagsErr = document.createElement("div");
       flagsErr.className = "field-error";
-      flagsInput.addEventListener("input", () => {
+      flagsInput.addEventListener("input", (e) => {
+        if (!isNativeHistoryInput(e)) {
+          session.checkpointForInput("flags:" + quest.id + ":" + stage.index);
+        }
         draft.riseStateFlagsText = flagsInput.value;
         const valid = parseFlagsInput(flagsInput.value) !== null;
         flagsInput.classList.toggle("invalid", !valid);
@@ -331,7 +432,7 @@ export class DetailsPanelView {
       });
       flagsGroup.body.appendChild(flagsInput);
       flagsGroup.body.appendChild(flagsErr);
-      block.appendChild(flagsGroup.wrapper);
+      content.appendChild(flagsGroup.wrapper);
 
       // Marker3D
       const markerGroup = this.makeFieldGroup("Marker3D", "int or empty");
@@ -343,7 +444,10 @@ export class DetailsPanelView {
       markerInput.value = draft.marker3dText;
       const markerErr = document.createElement("div");
       markerErr.className = "field-error";
-      markerInput.addEventListener("input", () => {
+      markerInput.addEventListener("input", (e) => {
+        if (!isNativeHistoryInput(e)) {
+          session.checkpointForInput("marker:" + quest.id + ":" + stage.index);
+        }
         draft.marker3dText = markerInput.value;
         this.validateAndRefreshStage(draft, [
           { input: markerInput, err: markerErr },
@@ -351,7 +455,7 @@ export class DetailsPanelView {
       });
       markerGroup.body.appendChild(markerInput);
       markerGroup.body.appendChild(markerErr);
-      block.appendChild(markerGroup.wrapper);
+      content.appendChild(markerGroup.wrapper);
 
       // QuestIcon: {0, X, Y} shown as two inputs [X]:[Y]
       const iconGroup = this.makeFieldGroup("QuestIcon", "{0, X, Y}");
@@ -375,7 +479,10 @@ export class DetailsPanelView {
       iconRow.append(iconX, sep, iconY);
       const iconErr = document.createElement("div");
       iconErr.className = "field-error";
-      const onIconInput = () => {
+      const onIconInput = (e: Event) => {
+        if (!isNativeHistoryInput(e)) {
+          session.checkpointForInput("icon:" + quest.id + ":" + stage.index);
+        }
         draft.iconXText = iconX.value;
         draft.iconYText = iconY.value;
         this.validateAndRefreshStage(draft, [
@@ -386,18 +493,18 @@ export class DetailsPanelView {
       iconY.addEventListener("input", onIconInput);
       iconGroup.body.appendChild(iconRow);
       iconGroup.body.appendChild(iconErr);
-      block.appendChild(iconGroup.wrapper);
+      content.appendChild(iconGroup.wrapper);
 
       return block;
     };
 
     quest.stages.forEach((stage, stageIdx) => {
-      this.root.appendChild(renderStageBlock(stage, drafts[stageIdx], false, -1));
+      stagesContainer.appendChild(renderStageBlock(stage, drafts[stageIdx], false, -1));
     });
 
     const addedDrafts = session.getAddedStageDrafts(quest);
     addedDrafts.forEach((d, j) => {
-      this.root.appendChild(
+      stagesContainer.appendChild(
         renderStageBlock(makeEmptyStageInfo(quest.stages.length + j), d, true, j),
       );
     });
@@ -408,22 +515,561 @@ export class DetailsPanelView {
       addStageBtn.className = "add-stage-btn";
       addStageBtn.textContent = "Add stage";
       addStageBtn.addEventListener("click", () => {
+        session.checkpoint();
         session.addStageDraft(quest);
         this.render(quest);
         this.onDraftChanged();
       });
-      this.root.appendChild(addStageBtn);
+      stagesContainer.appendChild(addStageBtn);
     }
   }
 
-  private makeTokenInput(initial: string, onInput: (value: string, previous: string) => void): HTMLInputElement {
+  private renderTriggerSection(
+    container: HTMLElement,
+    quest: QuestDefinition,
+    secName: "StartedOn" | "ProgressOn",
+    session: DraftSession,
+  ): void {
+    const draft = session.getTriggerSectionDraft(quest, secName);
+
+    // Section-level Delay + CheckModeAND
+    const secRow = document.createElement("div");
+    secRow.className = "field-label-row trigger-sec-row";
+
+    const delayLabel = document.createElement("span");
+    delayLabel.className = "field-label";
+    delayLabel.textContent = "Delay";
+
+    const delayInput = document.createElement("input");
+    delayInput.type = "text";
+    delayInput.className = "text-input mono trigger-delay-input";
+    delayInput.placeholder = "none";
+    delayInput.title = "Delay in ticks (Lua number/expression, e.g. P2PDOM.TransTicksPerSecond * 5); empty = no delay";
+    delayInput.value = draft.delayText;
+    const delayErr = document.createElement("div");
+    delayErr.className = "field-error";
+    delayInput.addEventListener("input", (e) => {
+      if (!isNativeHistoryInput(e)) {
+        session.checkpointForInput("sec-delay:" + quest.id + ":" + secName);
+      }
+      draft.delayText = delayInput.value;
+      delayInput.classList.remove("invalid");
+      delayErr.textContent = "";
+      this.onDraftChanged();
+    });
+
+    const cmeWrap = document.createElement("label");
+    cmeWrap.className = "cme-check-wrap";
+    const cmeBox = document.createElement("input");
+    cmeBox.type = "checkbox";
+    cmeBox.className = "cme-checkbox";
+    cmeBox.checked = draft.checkModeAnd;
+    const cmeText = document.createElement("span");
+    cmeText.className = "field-label";
+    cmeText.textContent = "CheckModeAND";
+    cmeWrap.append(cmeBox, cmeText);
+    cmeBox.addEventListener("change", () => {
+      session.checkpoint();
+      draft.checkModeAnd = cmeBox.checked;
+      this.onDraftChanged();
+    });
+
+    secRow.append(delayLabel, delayInput, cmeWrap);
+    container.append(secRow, delayErr);
+
+    // Filter rows
+    draft.filters.forEach((f, fIdx) => {
+      const filterBlock = document.createElement("div");
+      filterBlock.className = f.present ? "trigger-filter-block" : "trigger-filter-block filter-pending-removal";
+      if (f.value.kind === "NonTable") {
+        filterBlock.dataset.nonTable = "1";
+      }
+
+      if (!f.present) {
+        const row = document.createElement("div");
+        row.className = "field-label-row";
+        const lbl = document.createElement("span");
+        lbl.className = "field-label";
+        lbl.textContent = f.eventName;
+        const note = document.createElement("span");
+        note.className = "field-hint";
+        note.textContent = "will be removed on Save";
+        const restoreBtn = this.makeSmallActionButton("+", "hint-add-btn", "Restore filter");
+        restoreBtn.addEventListener("click", () => {
+          session.checkpoint();
+          f.present = true;
+          this.render(quest);
+          this.onDraftChanged();
+        });
+        row.append(lbl, note, restoreBtn);
+        filterBlock.appendChild(row);
+        container.appendChild(filterBlock);
+        return;
+      }
+
+      const header = document.createElement("div");
+      header.className = "trigger-filter-header";
+      header.appendChild(this.makeTriggerBadge(f.eventName));
+
+      const typeSelect = document.createElement("select");
+      typeSelect.className = "trigger-type-select";
+      const optionEvents = [...TRIGGER_EVENT_NAMES];
+      if (!optionEvents.includes(f.eventName)) {
+        optionEvents.unshift(f.eventName);
+      }
+      for (const ev of optionEvents) {
+        const opt = document.createElement("option");
+        opt.value = ev;
+        opt.textContent = ev;
+        opt.selected = ev === f.eventName;
+        typeSelect.appendChild(opt);
+      }
+      if (f.value.kind === "NonTable") {
+        typeSelect.disabled = true;
+        typeSelect.title = "Non-table trigger value is read-only";
+      } else {
+        typeSelect.title = "Change trigger event type (key in Triggers)";
+      }
+      typeSelect.addEventListener("change", () => {
+        if (f.value.kind === "NonTable") return;
+        session.checkpoint();
+        const ctx = session.getTriggerValidationContext();
+        f.eventName = typeSelect.value;
+        f.value = defaultValueDraftForEvent(typeSelect.value, [...ctx.questNames], ctx.catalogIdx);
+        this.render(quest);
+        this.onDraftChanged();
+      });
+      header.appendChild(typeSelect);
+
+      const dropBtn = this.makeSmallActionButton("×", "hint-remove-btn trigger-drop-btn", "Drop trigger filter");
+      dropBtn.addEventListener("click", () => {
+        session.checkpoint();
+        if (f.origIndex === null) {
+          draft.filters.splice(fIdx, 1);
+        } else {
+          f.present = false;
+        }
+        this.render(quest);
+        this.onDraftChanged();
+      });
+      header.appendChild(dropBtn);
+      filterBlock.appendChild(header);
+
+      if (f.value.kind === "NonTable") {
+        const nonTbl = document.createElement("div");
+        nonTbl.className = "field-label-row non-table-filter";
+        const code = document.createElement("code");
+        code.className = "readonly-lua-code";
+        code.textContent = f.value.source;
+        const hint = document.createElement("span");
+        hint.className = "field-hint";
+        hint.textContent = "non-table trigger value — read-only";
+        nonTbl.append(code, hint);
+        filterBlock.appendChild(nonTbl);
+      } else {
+        this.renderTriggerValueBody(filterBlock, quest, f, session);
+      }
+
+      container.appendChild(filterBlock);
+    });
+
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "add-stage-btn add-trigger-btn";
+    addBtn.textContent = "Add trigger";
+    addBtn.addEventListener("click", () => {
+      session.checkpoint();
+      const used = new Set(draft.filters.filter((x) => x.present).map((x) => x.eventName));
+      const chosen = TRIGGER_EVENT_NAMES.find((ev) => !used.has(ev)) ?? TRIGGER_EVENT_NAMES[0];
+      const ctx = session.getTriggerValidationContext();
+      const newFilter: TriggerFilterDraft = {
+        origIndex: null,
+        present: true,
+        eventName: chosen,
+        initialEventName: "",
+        value: defaultValueDraftForEvent(chosen, [...ctx.questNames], ctx.catalogIdx),
+        initialValue: defaultValueDraftForEvent(chosen, [...ctx.questNames], ctx.catalogIdx),
+      };
+      draft.filters.push(newFilter);
+      this.render(quest);
+      this.onDraftChanged();
+    });
+    container.appendChild(addBtn);
+  }
+
+  private makeTriggerBadge(eventName: string): HTMLElement {
+    const st = triggerStyleFor(eventName);
+    const badge = document.createElement("span");
+    badge.className = "trigger-mini-badge";
+    badge.style.backgroundColor = st.color;
+    badge.style.color = st.textColor;
+    badge.textContent = st.letter;
+    return badge;
+  }
+
+  private makeCompactTextInput(
+    value: string,
+    placeholder: string,
+    editKey: string,
+    session: DraftSession,
+    onChange: (v: string) => void,
+  ): HTMLInputElement {
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "text-input trig-compact-input";
+    input.placeholder = placeholder;
+    input.value = value;
+    input.addEventListener("input", (e) => {
+      if (!isNativeHistoryInput(e)) {
+        session.checkpointForInput(editKey);
+      }
+      onChange(input.value);
+      this.onDraftChanged();
+    });
+    return input;
+  }
+
+  private makeCatalogSmartInput(
+    value: string,
+    placeholder: string,
+    editKey: string,
+    session: DraftSession,
+    onChange: (v: string) => void,
+    required = false,
+  ): HTMLInputElement {
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "text-input catalog-smart-input";
+    input.setAttribute("list", CATALOG_DATALIST_ID);
+    input.placeholder = placeholder;
+    input.value = value;
+    input.title = "Search structure/cargo by name or ID (must pick existing item from list)";
+    input.addEventListener("input", (e) => {
+      if (!isNativeHistoryInput(e)) {
+        session.checkpointForInput(editKey);
+      }
+      onChange(input.value);
+      const v = input.value.trim();
+      const invalid = v === "" ? required : resolveCatalogChoice(v, session.getTriggerValidationContext().catalogIdx) === null;
+      input.classList.toggle("invalid", invalid);
+      this.onDraftChanged();
+    });
+    return input;
+  }
+
+  private makeMiniRowBtn(text: string, cls: string, title: string, onClick: () => void): HTMLButtonElement {
+    const b = this.makeSmallActionButton(text, cls, title);
+    b.addEventListener("click", onClick);
+    return b;
+  }
+
+  private renderTriggerValueBody(
+    parent: HTMLElement,
+    quest: QuestDefinition,
+    f: TriggerFilterDraft,
+    session: DraftSession,
+  ): void {
+    const v: TriggerValueDraft = f.value;
+
+    if (v.kind === "GameProgress") {
+      v.rows.forEach((row, rIdx) => {
+        const rowEl = document.createElement("div");
+        rowEl.className = "field-label-row trig-inner-row";
+        const qInput = document.createElement("input");
+        qInput.type = "text";
+        qInput.className = "text-input quest-smart-input";
+        qInput.setAttribute("list", QUEST_NAMES_DATALIST_ID);
+        qInput.placeholder = "Quest name";
+        qInput.title = "Pick existing quest name (searchable)";
+        qInput.value = row.key;
+        qInput.addEventListener("input", (e) => {
+          if (!isNativeHistoryInput(e)) {
+            session.checkpointForInput("gpq:" + quest.id + ":" + f.eventName + ":" + rIdx);
+          }
+          row.key = qInput.value;
+          const valid = session.getTriggerValidationContext().questNames.has(qInput.value.trim());
+          qInput.classList.toggle("invalid", !valid);
+          this.onDraftChanged();
+        });
+        const stInput = this.makeCompactTextInput(
+          row.statesText,
+          "-1",
+          "gps:" + quest.id + ":" + f.eventName + ":" + rIdx,
+          session,
+          (val) => { row.statesText = val; },
+        );
+        stInput.classList.add("states-input");
+        stInput.title = "-1 = finished state; non-negative numbers = flag bits";
+
+        rowEl.append(qInput, stInput);
+        if (v.rows.length > 1) {
+          rowEl.appendChild(this.makeMiniRowBtn("×", "hint-remove-btn", "Remove condition row", () => {
+            session.checkpoint();
+            v.rows.splice(rIdx, 1);
+            this.render(quest);
+            this.onDraftChanged();
+          }));
+        }
+        parent.appendChild(rowEl);
+      });
+      parent.appendChild(this.makeMiniRowBtn("+", "hint-add-btn trig-add-subrow", "Add quest condition row", () => {
+        session.checkpoint();
+        const used = new Set(v.rows.map((r) => r.key.trim()));
+        const names = [...session.getTriggerValidationContext().questNames].sort();
+        const key = names.find((n) => !used.has(n)) ?? names[0] ?? "";
+        v.rows.push({ key, statesText: "-1" });
+        this.render(quest);
+        this.onDraftChanged();
+      }));
+      return;
+    }
+
+    if (v.kind === "Construction") {
+      const topRow = document.createElement("div");
+      topRow.className = "field-label-row trig-inner-row";
+      const bLbl = document.createElement("span");
+      bLbl.className = "field-hint";
+      bLbl.textContent = "bIsOk";
+      const bSel = document.createElement("select");
+      bSel.className = "trigger-small-select";
+      for (const [val, label] of [["", "any (omit)"], ["true", "true"], ["false", "false"]] as const) {
+        const o = document.createElement("option");
+        o.value = val;
+        o.textContent = label;
+        o.selected = v.bIsOk === val;
+        bSel.appendChild(o);
+      }
+      bSel.addEventListener("change", () => {
+        session.checkpoint();
+        v.bIsOk = bSel.value;
+        this.onDraftChanged();
+      });
+
+      const compLbl = document.createElement("span");
+      compLbl.className = "field-label";
+      compLbl.textContent = "Composition";
+      const addCompBtn = this.makeMiniRowBtn("+", "hint-add-btn", "Add composition row", () => {
+        session.checkpoint();
+        v.rows.push({ c1: "", c2: "", minLvl: "", bOk: "nil", num: "1" });
+        this.render(quest);
+        this.onDraftChanged();
+      });
+      topRow.append(bLbl, bSel, compLbl, addCompBtn);
+      parent.appendChild(topRow);
+
+      v.rows.forEach((r, rIdx) => {
+        const rowEl = document.createElement("div");
+        rowEl.className = "trig-comp-row";
+        const mkCell = (lblText: string, input: HTMLElement) => {
+          const w = document.createElement("label");
+          w.className = "trig-cell";
+          const s = document.createElement("span");
+          s.className = "field-hint";
+          s.textContent = lblText;
+          w.append(s, input);
+          return w;
+        };
+        rowEl.appendChild(mkCell("Class[1]", this.makeCatalogSmartInput(r.c1, "any", "cc1:" + quest.id + ":" + f.eventName + ":" + rIdx, session, (val) => { r.c1 = val; })));
+        rowEl.appendChild(mkCell("Recipe[2]", this.makeCatalogSmartInput(r.c2, "any", "cc2:" + quest.id + ":" + f.eventName + ":" + rIdx, session, (val) => { r.c2 = val; })));
+        rowEl.appendChild(mkCell("Lvl[3]", this.makeCompactTextInput(r.minLvl, "0", "cl:" + quest.id + ":" + f.eventName + ":" + rIdx, session, (val) => { r.minLvl = val; })));
+        rowEl.appendChild(mkCell("Num[5]", this.makeCompactTextInput(r.num, "1", "cn:" + quest.id + ":" + f.eventName + ":" + rIdx, session, (val) => { r.num = val; })));
+        rowEl.appendChild(this.makeMiniRowBtn("×", "hint-remove-btn", "Remove composition row", () => {
+          session.checkpoint();
+          v.rows.splice(rIdx, 1);
+          this.render(quest);
+          this.onDraftChanged();
+        }));
+        parent.appendChild(rowEl);
+      });
+      return;
+    }
+
+    if (v.kind === "Location") {
+      v.rows.forEach((r, rIdx) => {
+        const rowEl = document.createElement("div");
+        rowEl.className = "field-label-row trig-inner-row trig-loc-row";
+        const fields: Array<[string, keyof typeof r]> = [["X", "x"], ["Y", "y"], ["Dist", "dist"], ["Z", "z"], ["ZDist", "zdist"]];
+        fields.forEach(([lbl, key]) => {
+          const w = document.createElement("label");
+          w.className = "trig-cell trig-loc-cell";
+          const s = document.createElement("span");
+          s.className = "field-hint";
+          s.textContent = lbl;
+          const inp = this.makeCompactTextInput(r[key], lbl, "loc:" + key + ":" + quest.id + ":" + f.eventName + ":" + rIdx, session, (val) => { r[key] = val; });
+          inp.classList.add("mono");
+          w.append(s, inp);
+          rowEl.appendChild(w);
+        });
+        rowEl.appendChild(this.makeMiniRowBtn("×", "hint-remove-btn", "Remove point", () => {
+          session.checkpoint();
+          v.rows.splice(rIdx, 1);
+          this.render(quest);
+          this.onDraftChanged();
+        }));
+        parent.appendChild(rowEl);
+      });
+      parent.appendChild(this.makeMiniRowBtn("+", "hint-add-btn trig-add-subrow", "Add point", () => {
+        session.checkpoint();
+        v.rows.push({ x: "0", y: "0", dist: "100", z: "", zdist: "" });
+        this.render(quest);
+        this.onDraftChanged();
+      }));
+      return;
+    }
+
+    if (v.kind === "Interaction") {
+      const row1 = document.createElement("div");
+      row1.className = "field-label-row trig-inner-row";
+      const sLbl = document.createElement("span");
+      sLbl.className = "field-label";
+      sLbl.textContent = "Stage";
+      const sSel = document.createElement("select");
+      sSel.className = "trigger-small-select";
+      for (const st of ["", ...INTERACTION_STAGES]) {
+        const o = document.createElement("option");
+        o.value = st;
+        o.textContent = st === "" ? "any" : st;
+        o.selected = v.stage === st;
+        sSel.appendChild(o);
+      }
+      sSel.addEventListener("change", () => {
+        session.checkpoint();
+        v.stage = sSel.value;
+        this.onDraftChanged();
+      });
+      row1.append(sLbl, sSel);
+
+      const row2 = document.createElement("div");
+      row2.className = "trig-comp-row";
+      row2.appendChild(this.makeCatalogSmartInput(v.classId, "ClassID[2] (any)", "ic:" + quest.id + ":" + f.eventName, session, (val) => { v.classId = val; }));
+      row2.appendChild(this.makeCatalogSmartInput(v.recipeId, "RecipeID[3] (any)", "ir:" + quest.id + ":" + f.eventName, session, (val) => { v.recipeId = val; }));
+      row2.appendChild(this.makeCompactTextInput(v.uid, "UID[4]", "iu:" + quest.id + ":" + f.eventName, session, (val) => { v.uid = val; }));
+      parent.append(row1, row2);
+      return;
+    }
+
+    if (v.kind === "Loot") {
+      v.rows.forEach((r, rIdx) => {
+        const rowEl = document.createElement("div");
+        rowEl.className = "trig-comp-row";
+        const nSel = document.createElement("select");
+        nSel.className = "trigger-small-select nature-select";
+        nSel.title = "InventoryNature (ToInventory.Nature)";
+        const natures = [...INVENTORY_NATURE_NAMES];
+        if (!natures.includes(r.nature)) natures.unshift(r.nature);
+        for (const n of natures) {
+          const o = document.createElement("option");
+          o.value = n;
+          o.textContent = n;
+          o.selected = r.nature === n;
+          nSel.appendChild(o);
+        }
+        nSel.addEventListener("change", () => {
+          session.checkpoint();
+          r.nature = nSel.value;
+          this.onDraftChanged();
+        });
+        rowEl.appendChild(nSel);
+        rowEl.appendChild(this.makeCatalogSmartInput(r.cargo, "Cargo item/group", "lc:" + quest.id + ":" + f.eventName + ":" + rIdx, session, (val) => { r.cargo = val; }, true));
+        rowEl.appendChild(this.makeCompactTextInput(r.minLvl, "Lvl", "ll:" + quest.id + ":" + f.eventName + ":" + rIdx, session, (val) => { r.minLvl = val; }));
+        rowEl.appendChild(this.makeCompactTextInput(r.count, "Count", "lq:" + quest.id + ":" + f.eventName + ":" + rIdx, session, (val) => { r.count = val; }));
+        rowEl.appendChild(this.makeMiniRowBtn("×", "hint-remove-btn", "Remove loot row", () => {
+          session.checkpoint();
+          v.rows.splice(rIdx, 1);
+          this.render(quest);
+          this.onDraftChanged();
+        }));
+        parent.appendChild(rowEl);
+      });
+      parent.appendChild(this.makeMiniRowBtn("+", "hint-add-btn trig-add-subrow", "Add loot filter row", () => {
+        session.checkpoint();
+        const firstCat = session.getTriggerValidationContext().catalogIdx.byName.get("Energy");
+        const cargo = firstCat ? firstCat.name + " (" + firstCat.id + ")" : "";
+        v.rows.push({ nature: "AvatarBackpack", cargo, minLvl: "0", count: "1" });
+        this.render(quest);
+        this.onDraftChanged();
+      }));
+      return;
+    }
+
+    if (v.kind === "UI") {
+      v.rows.forEach((r, rIdx) => {
+        const rowEl = document.createElement("div");
+        rowEl.className = "field-label-row trig-inner-row";
+        const bSel = document.createElement("select");
+        bSel.className = "trigger-small-select";
+        for (const b of ["", ...UI_CLICK_BLOCKS]) {
+          const o = document.createElement("option");
+          o.value = b;
+          o.textContent = b === "" ? "any block" : b;
+          o.selected = r.block === b;
+          bSel.appendChild(o);
+        }
+        bSel.addEventListener("change", () => {
+          session.checkpoint();
+          r.block = bSel.value;
+          this.onDraftChanged();
+        });
+        const tInp = this.makeCompactTextInput(r.tag, "Tag (e.g. Open)", "ut:" + quest.id + ":" + f.eventName + ":" + rIdx, session, (val) => { r.tag = val; });
+        tInp.classList.add("ui-tag-input");
+        rowEl.append(bSel, tInp, this.makeMiniRowBtn("×", "hint-remove-btn", "Remove UI click pair", () => {
+          session.checkpoint();
+          v.rows.splice(rIdx, 1);
+          this.render(quest);
+          this.onDraftChanged();
+        }));
+        parent.appendChild(rowEl);
+      });
+      parent.appendChild(this.makeMiniRowBtn("+", "hint-add-btn trig-add-subrow", "Add UI click pair", () => {
+        session.checkpoint();
+        v.rows.push({ block: "GlobalMap", tag: "Open" });
+        this.render(quest);
+        this.onDraftChanged();
+      }));
+      return;
+    }
+
+    if (v.kind === "Direct") {
+      const hint = document.createElement("div");
+      hint.className = "field-hint";
+      hint.textContent = "DirectTrigger handler matches on trigger alone (filter table content unused).";
+      parent.appendChild(hint);
+      return;
+    }
+
+    if (v.kind === "RawTable") {
+      const ta = document.createElement("textarea");
+      ta.className = "details-textarea raw-trigger-lua mono";
+      ta.rows = 2;
+      ta.value = v.source;
+      ta.addEventListener("input", (e) => {
+        if (!isNativeHistoryInput(e)) {
+          session.checkpointForInput("rawtrig:" + quest.id + ":" + f.eventName);
+        }
+        v.source = ta.value;
+        ta.classList.toggle("invalid", !isSingleLuaTable(ta.value));
+        this.onDraftChanged();
+      });
+      parent.appendChild(ta);
+    }
+  }
+
+  private makeTokenInput(
+    initial: string,
+    session: DraftSession,
+    editKey: string,
+    onInput: (value: string, previous: string) => void,
+  ): HTMLInputElement {
     const input = document.createElement("input");
     input.type = "text";
     input.className = "token-input";
     input.spellcheck = false;
     input.value = initial;
     input.size = Math.max(4, initial.length + 1);
-    input.addEventListener("input", () => {
+    input.addEventListener("input", (e) => {
+      if (!isNativeHistoryInput(e)) {
+        session.checkpointForInput(editKey);
+      }
       const prev = input.dataset.lastToken ?? initial;
       input.dataset.lastToken = input.value;
       input.size = Math.max(4, input.value.length + 1);
@@ -463,14 +1109,73 @@ export class DetailsPanelView {
     const ta = document.createElement("textarea");
     ta.className = "details-textarea";
     ta.rows = rows;
+    ta.dataset.lang = "en";
     const token = getToken();
-    ta.value = session.getCsvText(token);
+    ta.value = session.getTextForLang("en", token);
     ta.spellcheck = false;
-    ta.addEventListener("input", () => {
-      session.setCsvText(getToken(), ta.value);
+    ta.addEventListener("input", (e) => {
+      const lang = ta.dataset.lang || "en";
+      if (!isNativeHistoryInput(e)) {
+        session.checkpointForInput("txt:" + lang + ":" + getToken());
+      }
+      session.setTextForLang(lang, getToken(), ta.value);
       this.onDraftChanged();
     });
     return ta;
+  }
+
+  private attachLangTabs(
+    labelRow: HTMLElement,
+    ta: HTMLTextAreaElement,
+    fieldId: string,
+    getToken: () => string,
+    session: DraftSession,
+  ): void {
+    const tabs = document.createElement("div");
+    tabs.className = "lang-tabs";
+
+    const langs: Array<{ id: string; label: string; title: string }> = [
+      { id: "en", label: "EN", title: "English — NarrativeDialogs.csv" },
+      ...session.listPoSources().map((src) => ({
+        id: src.lang,
+        label: src.label,
+        title: src.lang + " — Primitive.po msgstr",
+      })),
+    ];
+
+    const buttons: HTMLButtonElement[] = [];
+    const selectLang = (langId: string) => {
+      this.fieldLang.set(fieldId, langId);
+      ta.dataset.lang = langId;
+      ta.value = session.getTextForLang(langId, getToken());
+      ta.placeholder = langId === "en" ? "" : "No translation in " + langId + " yet";
+      for (const b of buttons) {
+        b.classList.toggle("active", (b.dataset.lang || "en") === langId);
+      }
+    };
+
+    for (const info of langs) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "lang-tab-btn";
+      b.dataset.lang = info.id;
+      b.title = info.title;
+      b.textContent = info.label;
+      b.addEventListener("pointerdown", (e) => {
+        // Keep focus behavior simple: normal button click, do not blur-edit unexpectedly
+        e.stopPropagation();
+      });
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        selectLang(info.id);
+      });
+      buttons.push(b);
+      tabs.appendChild(b);
+    }
+
+    labelRow.appendChild(tabs);
+    const initial = this.fieldLang.get(fieldId) || "en";
+    selectLang(langs.some((l) => l.id === initial) ? initial : "en");
   }
 
   private makeSmallActionButton(text: string, extraClass: string, title: string): HTMLButtonElement {

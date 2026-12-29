@@ -9,9 +9,11 @@ import { QuestCanvasView } from "./canvas/QuestCanvas";
 import { DetailsPanelView } from "./ui/DetailsPanel";
 import { showConfirmModal, showMessageModal } from "./ui/modal";
 import { loadSettings, saveSettings } from "./settings";
+import { isStringEditingTarget } from "./ui/focusUtils";
+import { ensureSharedDatalists } from "./triggers/triggerCatalog";
 
-const DEFAULT_FOLDER = "C:\\Work\\Primitive\\Content\\Lua\\200_GameProgress";
-const STORAGE_KEY = "questseditor.lastFolder";
+const DEFAULT_FOLDER = "C:\\Work\\Primitive\\Content";
+const STORAGE_KEY = "questseditor.contentFolder";
 
 let currentFolder = localStorage.getItem(STORAGE_KEY) || DEFAULT_FOLDER;
 let data: LoadedQuestData | null = null;
@@ -30,7 +32,35 @@ async function updateWindowTitle(folder: string, hasChanges = false): Promise<vo
 function refreshDirtyUi(): void {
   const dirty = session.dirtyQuestIds(quests);
   canvas.setDirtyQuests(dirty);
+  canvas.setUndoRedoState(session.canUndo, session.canRedo);
   void updateWindowTitle(currentFolder, dirty.size > 0);
+}
+
+function syncTitlesAfterHistory(): void {
+  for (const q of quests) {
+    if (!q.hasPlayerQuest) {
+      continue;
+    }
+    const token = session.getTitleTokenDraft(q).trim();
+    const titleText = token ? session.getCsvText(token) : null;
+    canvas.updateCardTitle(q.id, titleText, token || q.titleToken);
+  }
+}
+
+function performUndo(): void {
+  if (session.undo()) {
+    renderDetails();
+    refreshDirtyUi();
+    syncTitlesAfterHistory();
+  }
+}
+
+function performRedo(): void {
+  if (session.redo()) {
+    renderDetails();
+    refreshDirtyUi();
+    syncTitlesAfterHistory();
+  }
 }
 
 function findQuestById(id: string | null): QuestDefinition | null {
@@ -53,8 +83,13 @@ async function reloadFolder(
     const loaded = await loadQuestSourcesFromTauri(folder);
     data = loaded;
     quests = loaded.quests;
+    ensureSharedDatalists(loaded.catalog, loaded.quests.map((q) => q.id));
     if (!options?.keepDirty) {
-      session = new DraftSession(loaded.csvTexts);
+      session = new DraftSession(loaded.csvTexts, loaded.poSources, {
+        catalog: loaded.catalog,
+        questNames: loaded.quests.map((q) => q.id),
+        files: loaded.files,
+      });
     }
 
     const graph = buildQuestGraph(quests, loaded.csvTexts);
@@ -97,7 +132,7 @@ async function openFolderDialog(): Promise<void> {
     const selected = await open({
       directory: true,
       multiple: false,
-      title: "Open quests folder",
+      title: "Open Content folder",
       defaultPath: currentFolder,
     });
     if (typeof selected === "string" && selected.length > 0) {
@@ -127,8 +162,12 @@ async function saveAll(): Promise<void> {
   }
 
   try {
-    const count = await invoke<number>("write_files", { writes: plan.writes });
-    await reloadFolder(currentFolder, { preserveView: true });
+    const hashes = await invoke<Record<string, string>>("write_files", { writes: plan.writes });
+    session.markSaved(data.files, data.csvFile, hashes, plan.plannedTexts);
+    refreshDirtyUi();
+    renderDetails();
+    syncTitlesAfterHistory();
+    const count = Object.keys(hashes).length;
     canvas.setStatus(
       `Saved ${count} file${count === 1 ? "" : "s"}. ${quests.length} quests, ${lastEdgeCount} links.`,
     );
@@ -146,6 +185,11 @@ const canvas = new QuestCanvasView(app, {
     requestReloadOrOpen(() => void reloadFolder(currentFolder, { preserveView: true })),
   onSave: () => void saveAll(),
   onSelectQuest: () => renderDetails(),
+  onTriggerTabClick: (args) => {
+    details.triggerTabTarget = { section: args.section, eventName: args.eventName };
+  },
+  onUndo: () => performUndo(),
+  onRedo: () => performRedo(),
   onDetailsWidthChange: (widthPx) => {
     settings.detailsPanelWidth = widthPx;
     saveSettings(settings);
@@ -169,12 +213,40 @@ const details = new DetailsPanelView(
 );
 
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !document.querySelector(".modal-backdrop") && canvas.getSelectedId()) {
+  const modalOpen = Boolean(document.querySelector(".modal-backdrop"));
+  if (e.key === "Escape" && !modalOpen && canvas.getSelectedId()) {
     canvas.deselect();
   }
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) {
+    return;
+  }
+  const key = e.key.toLowerCase();
+  if (key === "s") {
     e.preventDefault();
     void saveAll();
+    return;
+  }
+  if (modalOpen) {
+    return;
+  }
+  if (key === "z") {
+    if (isStringEditingTarget(e.target)) {
+      return;
+    }
+    e.preventDefault();
+    if (e.shiftKey) {
+      performRedo();
+    } else {
+      performUndo();
+    }
+    return;
+  }
+  if (key === "y") {
+    if (isStringEditingTarget(e.target)) {
+      return;
+    }
+    e.preventDefault();
+    performRedo();
   }
 });
 

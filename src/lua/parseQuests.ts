@@ -17,9 +17,11 @@ import type {
   QuestDialogueEntryInfo,
   QuestHintInfo,
   QuestStageInfo,
+  QuestTriggerInfo,
   SourceSpan,
   StartedOnLink,
   TableContainerInfo,
+  TriggerSectionInfo,
 } from "./types";
 
 const { parse } = cjsDefault(luaparseModule);
@@ -407,6 +409,81 @@ function extractStages(playerQuest: TableConstructorExpression, text: string): Q
   return stages;
 }
 
+function extractTriggerListFromTable(
+  triggersExpr: TableConstructorExpression,
+  section: "StartedOn" | "ProgressOn",
+  text: string,
+): QuestTriggerInfo[] {
+  const out: QuestTriggerInfo[] = [];
+  for (const field of triggersExpr.fields) {
+    if (field.type === "TableKey") {
+      const f = field as TableKey;
+      const chain = memberChain(f.key);
+      const strVal = stringLiteralValue(f.key);
+      const eventName = chain ? (chain.split(".").pop() ?? chain) : strVal;
+      if (!eventName) {
+        continue;
+      }
+      const keySpan = spanOf(f.key);
+      out.push({
+        section,
+        eventName,
+        eventKeySource: text.slice(keySpan.start, keySpan.end).trim(),
+        entrySpan: spanOf(field),
+        keySpan,
+        valueSpan: spanOf(f.value),
+        valueExpr: f.value,
+      });
+    } else if (field.type === "TableKeyString") {
+      const f = field as TableKeyString;
+      const keySpan = spanOf(f.key);
+      out.push({
+        section,
+        eventName: f.key.name,
+        eventKeySource: text.slice(keySpan.start, keySpan.end).trim(),
+        entrySpan: spanOf(field),
+        keySpan,
+        valueSpan: spanOf(f.value),
+        valueExpr: f.value,
+      });
+    }
+  }
+  return out;
+}
+
+function extractTriggerSection(
+  branchTable: TableConstructorExpression,
+  section: "StartedOn" | "ProgressOn",
+  text: string,
+): TriggerSectionInfo {
+  const sectionField = findNamedField(branchTable, section);
+  const sectionExpr = sectionField && isTableExpr(sectionField.value) ? sectionField.value : null;
+  const sectionTable = sectionExpr ? makeTableInfo(sectionExpr, text) : null;
+  const triggersField = sectionExpr ? findNamedField(sectionExpr, "Triggers") : null;
+  const triggersExpr = triggersField && isTableExpr(triggersField.value) ? triggersField.value : null;
+  const triggersTable = triggersExpr ? makeTableInfo(triggersExpr, text) : null;
+
+  const delayField = sectionExpr ? findNamedField(sectionExpr, "Delay") : null;
+  const delaySpan = delayField ? spanOf(delayField.value) : null;
+  const cmeField = sectionExpr ? findNamedField(sectionExpr, "CheckModeAND") : null;
+  const cmeSpan = cmeField ? spanOf(cmeField.value) : null;
+
+  return {
+    section,
+    sectionTable,
+    triggersTable,
+    triggers: triggersExpr ? extractTriggerListFromTable(triggersExpr, section, text) : [],
+    hasDelay: !!(delayField && delaySpan),
+    delayRaw: delaySpan ? text.slice(delaySpan.start, delaySpan.end).trim() : "",
+    delayValueSpan: delaySpan,
+    delayFieldSpan: delayField ? spanOf(delayField) : null,
+    hasCheckModeAnd: !!(cmeField && cmeSpan),
+    checkModeAndRaw: cmeSpan ? text.slice(cmeSpan.start, cmeSpan.end).trim() : "",
+    checkModeAndValueSpan: cmeSpan,
+    checkModeAndFieldSpan: cmeField ? spanOf(cmeField) : null,
+  };
+}
+
 function buildQuest(
   id: string,
   keyNode: unknown,
@@ -425,6 +502,8 @@ function buildQuest(
   const stagesField = playerQuestTable ? findNamedField(playerQuestTable, "Stages") : null;
   const stagesTable =
     stagesField && isTableExpr(stagesField.value) ? makeTableInfo(stagesField.value, file.text) : null;
+  const startedOnSec = extractTriggerSection(branchTable, "StartedOn", file.text);
+  const progressOnSec = extractTriggerSection(branchTable, "ProgressOn", file.text);
 
   return {
     id,
@@ -432,9 +511,17 @@ function buildQuest(
     titleToken: title ? title.token : null,
     titleTokenSpan: title ? title.span : null,
     hasPlayerQuest,
+    sourceText: file.text,
+    branchTableInfo: makeTableInfo(branchTable, file.text),
     stagesTable,
     stages: playerQuestTable ? extractStages(playerQuestTable, file.text) : [],
+    triggerSections: {
+      StartedOn: startedOnSec,
+      ProgressOn: progressOnSec,
+    },
     startedOnGameProgress: extractStartedOnLinks(branchTable, file.text),
+    startedOnTriggers: startedOnSec.triggers,
+    progressOnTriggers: progressOnSec.triggers,
     sourcePath: file.path,
     assignmentSpan: spanOf(assignmentNode),
     keySpan: spanOf(keyNode),
