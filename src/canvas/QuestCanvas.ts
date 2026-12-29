@@ -1,6 +1,6 @@
 import * as dagreModule from "dagre";
 import { cjsDefault } from "../lib/cjsInterop";
-import { DETAILS_PANEL_ZOOM } from "../settings";
+import { DETAILS_PANEL_ZOOM, type CanvasSavedView } from "../settings";
 import { triggerStyleFor } from "../model/triggerStyles";
 import type { QuestTriggerInfo } from "../lua/types";
 import { type QuestCardModel, type QuestGraphModel } from "../model/questGraph";
@@ -89,6 +89,7 @@ export class QuestCanvasView {
   private cardEls = new Map<string, HTMLDivElement>();
   private edgeEls = new Map<string, SVGGElement>();
   private dirtyIds = new Set<string>();
+  private missingLocLabels = new Map<string, string[]>();
   private startedGpTabOffsets = new Map<string, number>();
 
   private zoom = 1;
@@ -107,6 +108,7 @@ export class QuestCanvasView {
       onUndo?: () => void;
       onRedo?: () => void;
       onDetailsWidthChange?: (widthPx: number) => void;
+      onViewChange?: (view: CanvasSavedView) => void;
     },
   ) {
     this.container.innerHTML = `
@@ -189,8 +191,12 @@ export class QuestCanvasView {
       this.runAutoLayout();
       this.render();
       this.fitToView();
+      this.scheduleViewChangeSave();
     };
-    (this.container.querySelector("#fit-btn") as HTMLButtonElement).onclick = () => this.fitToView();
+    (this.container.querySelector("#fit-btn") as HTMLButtonElement).onclick = () => {
+      this.fitToView();
+      this.scheduleViewChangeSave();
+    };
 
     this.bindViewportInteractions();
     this.bindDetailsSplitter();
@@ -246,6 +252,7 @@ export class QuestCanvasView {
     this.selectedId = id;
     this.render();
     this.callbacks.onSelectQuest(this.selectedId);
+    this.scheduleViewChangeSave();
   }
 
   getSelectedId(): string | null {
@@ -256,6 +263,45 @@ export class QuestCanvasView {
     this.selectedId = null;
     this.render();
     this.callbacks.onSelectQuest(null);
+    this.scheduleViewChangeSave();
+  }
+
+  getSavedView(): CanvasSavedView {
+    const positions: Record<string, { x: number; y: number }> = {};
+    for (const [id, b] of this.boxes) {
+      positions[id] = { x: b.x, y: b.y };
+    }
+    return {
+      positions,
+      panX: this.panX,
+      panY: this.panY,
+      zoom: this.zoom,
+      selectedId: this.selectedId,
+    };
+  }
+
+  flushViewChange(): void {
+    if (this.viewSaveTimer !== null) {
+      window.clearTimeout(this.viewSaveTimer);
+      this.viewSaveTimer = null;
+    }
+    if (this.graph.nodes.length > 0) {
+      this.callbacks.onViewChange?.(this.getSavedView());
+    }
+  }
+
+  private viewSaveTimer: number | null = null;
+
+  private scheduleViewChangeSave(): void {
+    if (this.viewSaveTimer !== null) {
+      window.clearTimeout(this.viewSaveTimer);
+    }
+    this.viewSaveTimer = window.setTimeout(() => {
+      this.viewSaveTimer = null;
+      if (this.graph.nodes.length > 0) {
+        this.callbacks.onViewChange?.(this.getSavedView());
+      }
+    }, 200);
   }
 
   setStatus(text: string, isError = false): void {
@@ -266,6 +312,36 @@ export class QuestCanvasView {
   setUndoRedoState(canUndo: boolean, canRedo: boolean): void {
     this.undoBtn.disabled = !canUndo;
     this.redoBtn.disabled = !canRedo;
+  }
+
+  setMissingLocalizations(missing: ReadonlyMap<string, readonly string[]>): void {
+    this.missingLocLabels = new Map();
+    for (const [id, labels] of missing) {
+      this.missingLocLabels.set(id, [...labels]);
+    }
+    for (const [id, el] of this.cardEls) {
+      this.applyLocMissing(el, id);
+    }
+  }
+
+  private applyLocMissing(el: HTMLElement, id: string): void {
+    const box = el.querySelector(".card-loc-missing") as HTMLElement | null;
+    if (!box) return;
+    const labels = this.missingLocLabels.get(id) ?? [];
+    box.innerHTML = "";
+    if (labels.length === 0) {
+      box.style.display = "none";
+      box.title = "";
+      return;
+    }
+    box.style.display = "flex";
+    box.title = "Missing localization text: " + labels.join(", ");
+    for (const label of labels) {
+      const span = document.createElement("span");
+      span.className = "loc-missing-badge";
+      span.textContent = label;
+      box.appendChild(span);
+    }
   }
 
   setDirtyQuests(ids: Set<string>): void {
@@ -289,10 +365,7 @@ export class QuestCanvasView {
     const box = el.querySelector(".card-replicas") as HTMLElement | null;
     if (!box) return;
     box.innerHTML = "";
-    box.onwheel = (e) => {
-      // Let the inner replica scroller scroll without zooming the canvas
-      e.stopPropagation();
-    };
+    box.onwheel = null;
     if (replicas.length === 0) {
       const empty = document.createElement("div");
       empty.className = "card-replica-empty";
@@ -332,12 +405,15 @@ export class QuestCanvasView {
 
   setGraph(
     graph: QuestGraphModel,
-    options?: { preserveView?: boolean; preservePositions?: boolean },
+    options?: { preserveView?: boolean; preservePositions?: boolean; savedView?: CanvasSavedView | null },
   ): void {
     const prevBoxes = this.boxes;
     this.graph = graph;
 
-    if (!options?.preserveView) {
+    if (options?.savedView) {
+      const sid = options.savedView.selectedId;
+      this.selectedId = sid && graph.nodes.some((n) => n.id === sid) ? sid : null;
+    } else if (!options?.preserveView) {
       this.selectedId = null;
     } else if (this.selectedId && !graph.nodes.some((n) => n.id === this.selectedId)) {
       this.selectedId = null;
@@ -367,8 +443,10 @@ export class QuestCanvasView {
         <div class="card-name">${escapeHtml(node.name)}</div>
         <div class="card-title ${node.title ? "" : "fallback"}">${escapeHtml(titleText)}</div>
         <div class="card-replicas"></div>
+        <div class="card-loc-missing"></div>
       `;
       this.fillReplicaList(el, node.replicas);
+      this.applyLocMissing(el, node.id);
       el.title = `${node.sourcePath}\nTitle token: ${node.titleToken ?? "none"}`;
 
       const { items } = computeCardTabLayout(node);
@@ -434,7 +512,23 @@ export class QuestCanvasView {
     }
 
     this.boxes = new Map();
-    if (options?.preservePositions && prevBoxes.size > 0) {
+    if (options?.savedView) {
+      const pos = options.savedView.positions;
+      for (const node of this.graph.nodes) {
+        const p = pos[node.id];
+        if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+          this.boxes.set(node.id, {
+            x: p.x,
+            y: p.y,
+            width: CARD_WIDTH,
+            height: cardHeightForNode(node),
+          });
+        }
+      }
+      this.panX = options.savedView.panX;
+      this.panY = options.savedView.panY;
+      this.zoom = Math.max(0.15, Math.min(2.5, options.savedView.zoom));
+    } else if (options?.preservePositions && prevBoxes.size > 0) {
       for (const node of this.graph.nodes) {
         const prev = prevBoxes.get(node.id);
         if (prev) {
@@ -453,8 +547,13 @@ export class QuestCanvasView {
     }
 
     this.render();
-    if (!options?.preserveView) {
-      requestAnimationFrame(() => this.fitToView());
+    if (options?.savedView) {
+      this.scheduleViewChangeSave();
+    } else if (!options?.preserveView) {
+      requestAnimationFrame(() => {
+        this.fitToView();
+        this.scheduleViewChangeSave();
+      });
     }
   }
 
@@ -544,15 +643,21 @@ export class QuestCanvasView {
 
       path.setAttribute("d", `M ${sx} ${sy} C ${c1x} ${sy}, ${c2x} ${ty}, ${tx} ${ty}`);
 
-      const mx = (sx + tx) / 2;
-      const my = (sy + ty) / 2;
-      const label = edge.label;
-      const w = Math.max(26, label.length * 8 + 12);
-      rect.setAttribute("x", String(mx - w / 2));
-      rect.setAttribute("y", String(my - 24));
-      rect.setAttribute("width", String(w));
-      text.setAttribute("x", String(mx));
-      text.setAttribute("y", String(my - 9));
+      const labelGroup = g.querySelector<SVGGElement>(".edge-label-group")!;
+      if (!edge.label) {
+        labelGroup.style.display = "none";
+      } else {
+        labelGroup.style.display = "";
+        const mx = (sx + tx) / 2;
+        const my = (sy + ty) / 2;
+        const label = edge.label;
+        const w = Math.max(26, label.length * 8 + 12);
+        rect.setAttribute("x", String(mx - w / 2));
+        rect.setAttribute("y", String(my - 24));
+        rect.setAttribute("width", String(w));
+        text.setAttribute("x", String(mx));
+        text.setAttribute("y", String(my - 9));
+      }
 
       const highlighted =
         this.selectedId !== null && (edge.from === this.selectedId || edge.to === this.selectedId);
@@ -609,6 +714,7 @@ export class QuestCanvasView {
         this.panY = my - ((my - this.panY) / this.zoom) * nextZoom;
         this.zoom = nextZoom;
         this.render();
+        this.scheduleViewChangeSave();
       },
       { passive: false },
     );
@@ -634,6 +740,7 @@ export class QuestCanvasView {
         this.viewport.classList.remove("panning");
         this.viewport.removeEventListener("pointermove", onMove);
         this.viewport.removeEventListener("pointerup", onUp);
+        this.scheduleViewChangeSave();
       };
       this.viewport.addEventListener("pointermove", onMove);
       this.viewport.addEventListener("pointerup", onUp);
@@ -680,6 +787,7 @@ export class QuestCanvasView {
         this.render();
         this.callbacks.onSelectQuest(this.selectedId);
       }
+      this.scheduleViewChangeSave();
     };
     cardEl.addEventListener("pointermove", onMove);
     cardEl.addEventListener("pointerup", onUp);

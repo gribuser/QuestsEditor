@@ -76,7 +76,15 @@ export function buildQuestGraph(quests: QuestDefinition[], csvTexts: Map<string,
         id,
         from: link.target,
         to: q.id,
-        label: link.expectedStates.map((s) => String(s)).join(", ") || link.statesSource,
+        label:
+          link.expectedStates.length > 0
+            ? link.expectedStates
+                .filter((s) => s >= 0)
+                .map((s) => String(s))
+                .join(", ")
+            : link.statesSource.trim() === "-1"
+              ? ""
+              : link.statesSource,
         expectedStates: link.expectedStates,
       });
     }

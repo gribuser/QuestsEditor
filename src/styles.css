@@ -392,6 +392,31 @@ button:hover {
   color: #f87171;
 }
 
+.token-input.missing-loc {
+  border-color: #ef4444;
+  color: #f87171;
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.spoiler-loc-missing {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  flex: 0 0 auto;
+  pointer-events: none;
+  vertical-align: middle;
+}
+
+.spoiler-loc-missing:empty {
+  display: none;
+}
+
+.stage-details[open] > summary.stage-summary .spoiler-loc-missing,
+.details-spoiler[open] > .outer-summary .spoiler-loc-missing {
+  display: none;
+}
+
 .portrait-inline {
   display: inline-flex;
   align-items: center;
@@ -858,6 +883,14 @@ button:hover {
   color: #ffffff;
 }
 
+.lang-tab-btn.missing-loc,
+.lang-tab-btn.active.missing-loc,
+.lang-tab-btn.missing-loc:hover {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: #ef4444;
+  color: #f87171;
+}
+
 .trigger-tab {
   position: absolute;
   display: flex;
@@ -1062,6 +1095,29 @@ button:hover {
   flex-shrink: 0;
 }
 
+.card-loc-missing {
+  position: absolute;
+  right: 6px;
+  bottom: 5px;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.loc-missing-badge {
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  border-radius: 3px;
+  padding: 0 3px;
+}
+
 .card-replicas {
   flex: 1;
   min-height: 36px;
@@ -1069,6 +1125,7 @@ button:hover {
   overflow-x: hidden;
   border-top: 1px solid #363d4b;
   padding-top: 4px;
+  padding-bottom: 14px;
   margin-top: 2px;
   scrollbar-width: thin;
   scrollbar-color: #4b5563 transparent;

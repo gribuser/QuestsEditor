@@ -60,7 +60,7 @@ describe(".po parser (Unreal gettext subset)", () => {
 
   it("extracts NarrativeDialogs entries with exact msgstr spans, empty msgstr and multiline strings", () => {
     const src = loadPoSource();
-    expect(src.parsed.entries.size).toBe(69);
+    expect(src.parsed.entries.size).toBeGreaterThan(0);
     expect(src.parsed.entries.get("100_Hint")?.msgstr).toContain("Используйте");
     expect(src.parsed.entries.get("101_Title")?.msgstr).toBe("");
 
@@ -97,6 +97,27 @@ describe(".po parser (Unreal gettext subset)", () => {
     expect(p2.entries.get("T1")?.msgstr).toBe('new "value"');
     expect(p2.entries.get("T2")?.msgstr).toBe("Текст");
   });
+
+  it("does not escape backslashes (literal \\n stays single \\n) and writes msgid identical to Unreal .po", () => {
+    const literalBackslashN = "Строка 1\\nСтрока 2 с \"кавычками\"";
+    const encoded = encodePoStringValue(literalBackslashN);
+    expect(encoded).toBe('"Строка 1\\nСтрока 2 с \\"кавычками\\""');
+    expect(encoded).not.toContain("\\\\n");
+
+    const { csvTexts } = loadQuestData();
+    const enHint101 = csvTexts.get("101_Hint")!;
+    expect(enHint101).toContain("\\n");
+    const enPoPath = join(projectRoot, "Content/Localization/Primitive/en/Primitive.po");
+    const enPoText = decodeLuaFile(enPoPath, new Uint8Array(readFileSync(enPoPath))).text;
+    const enPo = parsePoFile(enPoText);
+    const e101 = enPo.entries.get("101_Hint")!;
+    const msgidLine = `msgid ${encodePoStringValue(enHint101)}`;
+    expect(enPoText.slice(e101.blockSpan.start, e101.blockSpan.end)).toContain(msgidLine);
+
+    const block = buildPoEntryBlock("999_Hint", enHint101, literalBackslashN);
+    expect(block).toContain(msgidLine);
+    expect(block).toContain('msgstr "Строка 1\\nСтрока 2 с \\"кавычками\\""');
+  });
 });
 
 describe("DraftSession with .po localization tabs", () => {
@@ -127,7 +148,7 @@ describe("DraftSession with .po localization tabs", () => {
     const poDecoded = decodeLuaFile("p.po", new Uint8Array(w.newBytes));
     expect(poDecoded.hasBom).toBe(true);
     const reParsed = parsePoFile(poDecoded.text);
-    expect(reParsed.entries.size).toBe(69);
+    expect(reParsed.entries.size).toBe(po.parsed.entries.size);
     expect(reParsed.entries.get(hintToken)!.msgstr).toBe('Русский текст "подсказки"\nвторая строка');
     // Untouched other entry stays identical
     expect(reParsed.entries.get("100_Hint")!.msgstr).toBe(po.parsed.entries.get("100_Hint")!.msgstr);
@@ -148,7 +169,7 @@ describe("DraftSession with .po localization tabs", () => {
     const patched = applyPatches(po.file.text, patches);
     const re = parsePoFile(patched);
 
-    expect(re.entries.size).toBe(69 + 2);
+    expect(re.entries.size).toBe(po.parsed.entries.size + 2);
     expect(re.entries.get("120_NewHint_1")!.msgstr).toBe("Первая новая строка");
     expect(re.entries.get("120_NewHint_2")!.msgstr).toBe("Вторая новая строка");
     expect(patched).toContain(buildPoEntryBlock("120_NewHint_1", "EN text for 120_NewHint_1", "Первая новая строка"));

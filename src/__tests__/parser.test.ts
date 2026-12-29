@@ -101,13 +101,28 @@ describe("quest extraction", () => {
     expect(graph.missingTargets).toEqual([]);
     const welcomeTo101 = graph.edges.find((e) => e.from === "Intro.WELCOME" && e.to === "Intro.101");
     expect(welcomeTo101).toBeDefined();
-    expect(welcomeTo101!.label).toBe("-1");
+    expect(welcomeTo101!.label).toBe("");
 
     const bootstrapToTech = graph.edges.find((e) => e.from === "Bootstrap" && e.to === "TechProgress.Master");
     expect(bootstrapToTech).toBeDefined();
 
     const node101 = graph.nodes.find((n) => n.id === "Intro.101")!;
     expect(node101.title).toContain("Learn character movement");
+  });
+
+  it("shows non-negative trigger states on links, filters out -1, and hides label box when only -1", () => {
+    const { quests, csvTexts } = loadAll();
+    const q101 = quests.find((q) => q.id === "Intro.101")!;
+    const baseLink = q101.startedOnGameProgress[0];
+    const withStates = (states: number[], src: string) =>
+      quests.map((q) =>
+        q.id === "Intro.101"
+          ? { ...q, startedOnGameProgress: [{ ...baseLink, expectedStates: states, statesSource: src }] }
+          : q,
+      );
+    expect(buildQuestGraph(withStates([-1], "-1"), csvTexts).edges.find((e) => e.to === "Intro.101")!.label).toBe("");
+    expect(buildQuestGraph(withStates([-1, 0], "{-1, 0}"), csvTexts).edges.find((e) => e.to === "Intro.101")!.label).toBe("0");
+    expect(buildQuestGraph(withStates([2, 3], "{2, 3}"), csvTexts).edges.find((e) => e.to === "Intro.101")!.label).toBe("2, 3");
   });
 });
 

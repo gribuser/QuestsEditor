@@ -5,6 +5,7 @@ import type { TriggerSectionDraft } from "../triggers/triggerDraft";
 import { showConfirmModal } from "./modal";
 import { triggerStyleFor } from "../model/triggerStyles";
 import { stripMarkupTags } from "../model/questGraph";
+import { missingLanguagesForTokens } from "../model/localizationGaps";
 import {
   CATALOG_DATALIST_ID,
   INTERACTION_STAGES,
@@ -67,6 +68,41 @@ export class DetailsPanelView {
     }
 
     const session = this.sessionGetter();
+    const locLangs = [
+      { id: "en", label: "EN" },
+      ...session.listPoSources().map((src) => ({ id: src.lang, label: src.lang.slice(0, 2).toUpperCase() })),
+    ];
+    const missingLabelsFor = (tokens: string[]) =>
+      missingLanguagesForTokens(tokens, locLangs, (langId, tok) => session.getTextForLang(langId, tok));
+    const tokenLocBindings: Array<{ input: HTMLInputElement; getToken: () => string }> = [];
+    const langBtnLocBindings: Array<{ buttons: HTMLButtonElement[]; getToken: () => string }> = [];
+    const spoilerLocBindings: Array<{ box: HTMLElement; getTokens: () => string[] }> = [];
+    const refreshLocIndicators = () => {
+      for (const b of tokenLocBindings) {
+        const tok = b.getToken();
+        const m = missingLabelsFor(tok ? [tok] : []);
+        b.input.classList.toggle("missing-loc", m.length > 0);
+        b.input.title = m.length > 0 ? "Missing localization text: " + m.join(", ") : "";
+      }
+      for (const b of langBtnLocBindings) {
+        const tok = b.getToken().trim();
+        for (const btn of b.buttons) {
+          const langId = btn.dataset.lang || "en";
+          const miss = tok.length > 0 && session.getTextForLang(langId, tok).trim() === "";
+          btn.classList.toggle("missing-loc", miss);
+        }
+      }
+      for (const b of spoilerLocBindings) {
+        const labels = missingLabelsFor(b.getTokens());
+        b.box.innerHTML = "";
+        for (const label of labels) {
+          const span = document.createElement("span");
+          span.className = "loc-missing-badge";
+          span.textContent = label;
+          b.box.appendChild(span);
+        }
+      }
+    };
 
     const header = document.createElement("div");
     header.className = "details-header";
@@ -86,23 +122,40 @@ export class DetailsPanelView {
       const labelRow = document.createElement("div");
       labelRow.className = "field-label-row";
 
-      const titleTa = this.makeCsvTextarea(() => session.getTitleTokenDraft(quest).trim(), 2, session);
+      const titleTa = this.makeCsvTextarea(
+        () => session.getTitleTokenDraft(quest).trim(),
+        2,
+        session,
+        () => refreshLocIndicators(),
+      );
 
       const tokenInput = this.makeTokenInput(session.getTitleTokenDraft(quest), session, "token:title:" + quest.id, (val, prev) => {
         session.handleTokenFieldChange(prev, val);
         session.setTitleTokenDraft(quest, val);
         titleTa.value = session.getTextForLang(titleTa.dataset.lang || "en", val.trim());
+        refreshLocIndicators();
         this.onDraftChanged();
       });
+      tokenLocBindings.push({ input: tokenInput, getToken: () => session.getTitleTokenDraft(quest).trim() });
 
       labelRow.appendChild(tokenInput);
-      this.attachLangTabs(labelRow, titleTa, "title:" + quest.id, () => session.getTitleTokenDraft(quest).trim(), session);
+      const titleLangBtns = this.attachLangTabs(
+        labelRow,
+        titleTa,
+        "title:" + quest.id,
+        () => session.getTitleTokenDraft(quest).trim(),
+        session,
+      );
+      langBtnLocBindings.push({ buttons: titleLangBtns, getToken: () => session.getTitleTokenDraft(quest) });
       titleSection.appendChild(labelRow);
       titleSection.appendChild(titleTa);
       this.root.appendChild(titleSection);
     }
 
-    const makeOuterSpoiler = (title: string, id: string): { details: HTMLDetailsElement; body: HTMLDivElement } => {
+    const makeOuterSpoiler = (
+      title: string,
+      id: string,
+    ): { details: HTMLDetailsElement; body: HTMLDivElement; summary: HTMLElement } => {
       const d = document.createElement("details");
       d.className = "details-spoiler";
       d.open = true;
@@ -113,7 +166,7 @@ export class DetailsPanelView {
       const body = document.createElement("div");
       body.className = "spoiler-body";
       d.append(sum, body);
-      return { details: d, body };
+      return { details: d, body, summary: sum };
     };
 
     const startedOnSpoiler = makeOuterSpoiler("StartedOn", "spoiler-started-on");
@@ -135,6 +188,37 @@ export class DetailsPanelView {
     const stagesSpoiler = makeOuterSpoiler("Stages", "spoiler-stages");
     this.root.appendChild(stagesSpoiler.details);
     const stagesContainer = stagesSpoiler.body;
+    const stagesLocBox = document.createElement("span");
+    stagesLocBox.className = "spoiler-loc-missing";
+    stagesSpoiler.summary.appendChild(stagesLocBox);
+    const collectStageDraftTokens = (d: StageDraftValues): string[] => {
+      const out: string[] = [];
+      if (d.hintPresent && d.hintTokenText.trim()) {
+        out.push(d.hintTokenText.trim());
+      }
+      for (const rd of d.dialogue) {
+        if (rd.present && rd.tokenText.trim()) {
+          out.push(rd.tokenText.trim());
+        }
+      }
+      return out;
+    };
+    spoilerLocBindings.push({
+      box: stagesLocBox,
+      getTokens: () => {
+        const all: string[] = [];
+        const sd = session.getStageDrafts(quest);
+        quest.stages.forEach((st, i) => {
+          if (!session.isStageRemoved(quest, st.index) && sd[i]) {
+            all.push(...collectStageDraftTokens(sd[i]));
+          }
+        });
+        for (const added of session.getAddedStageDrafts(quest)) {
+          all.push(...collectStageDraftTokens(added));
+        }
+        return all;
+      },
+    });
 
     if (quest.stages.length === 0 && session.getAddedStageDrafts(quest).length === 0) {
       const none = document.createElement("p");
@@ -209,7 +293,13 @@ export class DetailsPanelView {
       rowSpan.className = "stage-summary-num";
       rowSpan.textContent = rowNumber + ". ";
       summaryTokensWrap.append(rowSpan, summaryTokensEl);
-      summaryTitleLine.append(summaryTokensWrap, summaryCountsEl);
+      const stageLocBox = document.createElement("span");
+      stageLocBox.className = "spoiler-loc-missing";
+      summaryTitleLine.append(summaryTokensWrap, summaryCountsEl, stageLocBox);
+      spoilerLocBindings.push({
+        box: stageLocBox,
+        getTokens: () => (pendingRemoval ? [] : collectStageDraftTokens(draft)),
+      });
 
       const previewEl = document.createElement("div");
       previewEl.className = "stage-summary-preview";
@@ -242,6 +332,7 @@ export class DetailsPanelView {
           .filter((s) => s.length > 0);
         repPreviewLine.textContent = "Replicas: " + repTexts.join(" · ");
         repPreviewLine.title = repTexts.join("\n");
+        refreshLocIndicators();
       };
       updateSummary();
       summaryEl.append(summaryTitleLine, previewEl);
@@ -286,6 +377,10 @@ export class DetailsPanelView {
           updateSummary();
           this.onDraftChanged();
         });
+        tokenLocBindings.push({
+          input: tokenInput,
+          getToken: () => (draft.hintPresent ? draft.hintTokenText.trim() : ""),
+        });
         labelRow.appendChild(tokenInput);
 
         const removeHintBtn = this.makeSmallActionButton("×", "hint-remove-btn", "Remove Hint");
@@ -297,7 +392,11 @@ export class DetailsPanelView {
         });
         labelRow.appendChild(removeHintBtn);
 
-        this.attachLangTabs(labelRow, hintTa, "hint:" + quest.id + ":" + stage.index, () => draft.hintTokenText.trim(), session);
+        const hintLangBtns = this.attachLangTabs(labelRow, hintTa, "hint:" + quest.id + ":" + stage.index, () => draft.hintTokenText.trim(), session);
+        langBtnLocBindings.push({
+          buttons: hintLangBtns,
+          getToken: () => (draft.hintPresent ? draft.hintTokenText : ""),
+        });
         hintWrap.appendChild(labelRow);
         hintWrap.appendChild(hintTa);
         content.appendChild(hintWrap);
@@ -410,6 +509,10 @@ export class DetailsPanelView {
             updateSummary();
             this.onDraftChanged();
           });
+          tokenLocBindings.push({
+            input: tokenInput,
+            getToken: () => (d.present ? (draft.dialogue[dlgIdx]?.tokenText ?? "").trim() : ""),
+          });
           labelRow.appendChild(tokenInput);
 
           const portraitWrap = document.createElement("span");
@@ -448,13 +551,17 @@ export class DetailsPanelView {
           });
           labelRow.appendChild(removeReplicaBtn);
 
-          this.attachLangTabs(
+          const dlgLangBtns = this.attachLangTabs(
             labelRow,
             dlgTa,
             "dlg:" + quest.id + ":" + stage.index + ":" + dlgIdx,
             () => (draft.dialogue[dlgIdx]?.tokenText ?? "").trim(),
             session,
           );
+          langBtnLocBindings.push({
+            buttons: dlgLangBtns,
+            getToken: () => (d.present ? (draft.dialogue[dlgIdx]?.tokenText ?? "") : ""),
+          });
           dlgGroup.appendChild(labelRow);
           dlgGroup.appendChild(dlgTa);
           content.appendChild(dlgGroup);
@@ -605,6 +712,7 @@ export class DetailsPanelView {
       stagesContainer.appendChild(addStageBtn);
     }
     this.applyOpenDetails(openStates);
+    refreshLocIndicators();
   }
 
   private renderTriggerSection(
@@ -1229,7 +1337,7 @@ export class DetailsPanelView {
     fieldId: string,
     getToken: () => string,
     session: DraftSession,
-  ): void {
+  ): HTMLButtonElement[] {
     const tabs = document.createElement("div");
     tabs.className = "lang-tabs";
 
@@ -1275,6 +1383,7 @@ export class DetailsPanelView {
     labelRow.appendChild(tabs);
     const initial = this.fieldLang.get(fieldId) || "en";
     selectLang(langs.some((l) => l.id === initial) ? initial : "en");
+    return buttons;
   }
 
   private makeSmallActionButton(text: string, extraClass: string, title: string): HTMLButtonElement {

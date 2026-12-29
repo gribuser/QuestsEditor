@@ -3,12 +3,13 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import { loadQuestSourcesFromTauri, type LoadedQuestData } from "./data/loadSources";
 import { buildQuestGraph, buildReplicaLines } from "./model/questGraph";
+import { collectQuestLocalizationTokens, missingLanguagesForTokens } from "./model/localizationGaps";
 import { DraftSession } from "./model/draftStore";
 import type { QuestDefinition } from "./lua/types";
 import { QuestCanvasView } from "./canvas/QuestCanvas";
 import { DetailsPanelView } from "./ui/DetailsPanel";
 import { showConfirmModal, showMessageModal } from "./ui/modal";
-import { loadSettings, saveSettings } from "./settings";
+import { canvasFolderKey, loadSettings, saveSettings } from "./settings";
 import { isStringEditingTarget } from "./ui/focusUtils";
 import { ensureSharedDatalists } from "./triggers/triggerCatalog";
 
@@ -29,10 +30,27 @@ async function updateWindowTitle(folder: string, hasChanges = false): Promise<vo
   await getCurrentWindow().setTitle(`QuestsEditor${hasChanges ? " *" : ""}: ${formatDisplayPath(folder)}`);
 }
 
+function refreshLocalizationWarnings(): void {
+  const langs = [
+    { id: "en", label: "EN" },
+    ...session.listPoSources().map((src) => ({ id: src.lang, label: src.lang.slice(0, 2).toUpperCase() })),
+  ];
+  const missing = new Map<string, string[]>();
+  for (const q of quests) {
+    const tokens = collectQuestLocalizationTokens(q, session);
+    const labels = missingLanguagesForTokens(tokens, langs, (langId, tok) => session.getTextForLang(langId, tok));
+    if (labels.length > 0) {
+      missing.set(q.id, labels);
+    }
+  }
+  canvas.setMissingLocalizations(missing);
+}
+
 function refreshDirtyUi(): void {
   const dirty = session.dirtyQuestIds(quests);
   canvas.setDirtyQuests(dirty);
   canvas.setUndoRedoState(session.canUndo, session.canRedo);
+  refreshLocalizationWarnings();
   void updateWindowTitle(currentFolder, dirty.size > 0);
 }
 
@@ -107,12 +125,14 @@ async function reloadFolder(
 
     const graph = buildQuestGraph(quests, loaded.csvTexts);
     lastEdgeCount = graph.edges.length;
+    canvas.flushViewChange();
+    currentFolder = folder;
+    localStorage.setItem(STORAGE_KEY, currentFolder);
     canvas.setGraph(graph, {
       preserveView: options?.preserveView,
       preservePositions: options?.preserveView,
+      savedView: options?.preserveView ? null : settings.canvasViews[canvasFolderKey(folder)] ?? null,
     });
-    currentFolder = folder;
-    localStorage.setItem(STORAGE_KEY, currentFolder);
     refreshDirtyUi();
     renderDetails();
 
@@ -207,8 +227,15 @@ const canvas = new QuestCanvasView(app, {
     settings.detailsPanelWidth = widthPx;
     saveSettings(settings);
   },
+  onViewChange: (view) => {
+    settings.canvasViews[canvasFolderKey(currentFolder)] = view;
+    saveSettings(settings);
+  },
 });
 canvas.setDetailsPanelWidth(settings.detailsPanelWidth);
+
+window.addEventListener("pagehide", () => canvas.flushViewChange());
+window.addEventListener("beforeunload", () => canvas.flushViewChange());
 
 const details = new DetailsPanelView(
   canvas.getDetailsElement(),
