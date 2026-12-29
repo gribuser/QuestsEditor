@@ -1383,3 +1383,394 @@ button:hover {
   font-weight: 600;
   color: #f87171;
 }
+
+.app-mode-tabs {
+  display: flex;
+  align-items: stretch;
+  background: #1e222b;
+  border-bottom: 1px solid #343a46;
+  padding: 0 12px;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.app-mode-tab {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 8px 16px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #9ca3af;
+  cursor: pointer;
+}
+
+.app-mode-tab:hover {
+  color: #e5e7eb;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.app-mode-tab.active {
+  color: #f3f4f6;
+  border-bottom-color: #3b82f6;
+  background: rgba(59, 130, 246, 0.1);
+}
+
+.app-mode-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+}
+
+.app-mode-pane[hidden] {
+  display: none;
+}
+
+.prod-status {
+  margin-left: auto;
+  font-size: 12px;
+  color: #9aa3b2;
+}
+
+.prod-status.error {
+  color: #f87171;
+}
+
+.prod-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 4px 12px;
+  background: #20242d;
+  border-bottom: 1px solid #2f3542;
+  font-size: 11px;
+  color: #b6becb;
+  flex-shrink: 0;
+}
+
+.prod-legend-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.prod-legend-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  border: 2px solid;
+  display: inline-block;
+}
+
+.prod-legend-line {
+  width: 16px;
+  height: 3px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.prod-legend-sep {
+  width: 1px;
+  height: 14px;
+  background: #3f4756;
+  margin: 0 2px;
+}
+
+.prod-legend-cls {
+  color: #6f7785;
+  font-size: 10px;
+}
+
+.prod-card {
+  position: absolute;
+  background: #232833;
+  border-radius: 8px;
+  border: 2px solid #94a3b8;
+  padding: 8px 10px;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.35);
+  cursor: grab;
+  user-select: none;
+  overflow: hidden;
+  transition: box-shadow 0.12s, opacity 0.12s;
+}
+
+.prod-card.selected {
+  box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.65), 0 6px 14px rgba(0, 0, 0, 0.5);
+}
+
+.prod-card.connected {
+  box-shadow: 0 0 0 1.5px rgba(96, 165, 250, 0.35);
+}
+
+.prod-card.dimmed {
+  opacity: 0.45;
+}
+
+.prod-card.filter-dim {
+  opacity: 0.16;
+}
+
+.prod-card.filter-match {
+  box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.45);
+}
+
+.prod-card-name {
+  font-family: Consolas, "Courier New", monospace;
+  font-weight: 700;
+  font-size: 12.5px;
+  color: #f1f5f9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-bottom: 4px;
+}
+
+.prod-card-row {
+  font-size: 11.5px;
+  color: #cbd5e1;
+  line-height: 1.4;
+  font-family: Consolas, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.prod-card-k {
+  color: #7d8696;
+}
+
+.prod-edge.dimmed {
+  opacity: 0.15;
+}
+
+.prod-edge.filter-dim {
+  opacity: 0.1;
+}
+
+.prod-edge-path {
+  transition: stroke-width 0.12s;
+}
+
+.prod-edge-hit {
+  pointer-events: stroke;
+  cursor: help;
+}
+
+.prod-details-panel {
+  width: 380px;
+  flex-shrink: 0;
+  background: #20242d;
+  overflow-y: auto;
+  padding: 14px 16px 28px;
+  border-left: 1px solid #343a46;
+  font-size: 12.5px;
+  color: #e5e7eb;
+}
+
+.prod-details-h2 {
+  margin: 0 0 10px;
+  font-size: 17px;
+  color: #f3f4f6;
+}
+
+.prod-detail-name {
+  font-family: Consolas, "Courier New", monospace;
+  font-weight: 700;
+  font-size: 16px;
+  color: #93c5fd;
+  margin-bottom: 10px;
+  word-break: break-word;
+}
+
+.prod-details-muted {
+  color: #8b93a3;
+  font-size: 12px;
+  line-height: 1.45;
+  margin-bottom: 10px;
+}
+
+.prod-details-muted-inline {
+  color: #8b93a3;
+  font-weight: 400;
+  font-size: 11px;
+}
+
+.prod-legend-inline {
+  font-size: 11px;
+  font-weight: 400;
+  margin-left: 4px;
+}
+
+.prod-kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 3px 0;
+  font-size: 12.5px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+.prod-kv > span:first-child {
+  color: #9aa3b2;
+  flex-shrink: 0;
+}
+
+.prod-kv > span:last-child {
+  text-align: right;
+  word-break: break-word;
+  font-family: Consolas, "Courier New", monospace;
+}
+
+.prod-kv-file > span:last-child {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.prod-section-title {
+  margin: 14px 0 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #d1d5db;
+}
+
+.prod-ref-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 3px 0;
+  font-size: 12px;
+}
+
+.prod-ref-muted {
+  color: #7f8896;
+  font-family: Consolas, monospace;
+}
+
+.prod-ref-link {
+  background: #252b37;
+  border: 1px solid #3b4353;
+  border-left: 3px solid #38bdf8;
+  border-radius: 4px;
+  color: #93c5fd;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 11.5px;
+  padding: 2px 7px;
+  cursor: pointer;
+}
+
+.prod-ref-link:hover {
+  background: #2e3646;
+  border-color: #60a5fa;
+}
+
+.prod-ref-link-prod {
+  border-left-color: #38bdf8;
+}
+
+.prod-ref-raw {
+  color: #9aa3b2;
+  font-size: 11px;
+}
+
+.prod-ref-meta {
+  color: #fbbf24;
+  font-size: 11px;
+}
+
+.prod-warn {
+  color: #f87171;
+  font-size: 11px;
+}
+
+.prod-raw-lua {
+  background: #161920;
+  border: 1px solid #2d3440;
+  border-radius: 5px;
+  padding: 8px 10px;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #c9d1d9;
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre;
+  margin: 0 0 10px;
+}
+
+.prod-stat-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+  font-size: 12px;
+  font-family: Consolas, "Courier New", monospace;
+}
+
+.prod-stat-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.prod-stat-val {
+  margin-left: auto;
+  color: #9ca3af;
+}
+
+.prod-card-type {
+  filter: brightness(1.35);
+}
+
+.prod-card-marks {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.prod-mark-sq {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border-radius: 2px;
+  cursor: help;
+  flex: 0 0 11px;
+}
+
+.prod-mark-energy {
+  background: #facc15;
+}
+
+.prod-mark-nanites {
+  background: #14b8a6;
+}
+
+.prod-card-type {
+  padding-right: 32px;
+}
+
+.prod-legend-sq {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.prod-ref-meta-inline {
+  color: #8b93a3;
+  font-size: 11px;
+}
+
+.prod-ref-muted-label {
+  color: #9aa3b2;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 11.5px;
+}

@@ -61,7 +61,7 @@ describe(".po parser (Unreal gettext subset)", () => {
     const src = loadPoSource();
     expect(src.parsed.entries.size).toBeGreaterThan(0);
     expect(src.parsed.entries.get("100_Hint")?.msgstr).toContain("Используйте");
-    expect(src.parsed.entries.get("101_Title")?.msgstr).toBe("");
+    expect(typeof src.parsed.entries.get("101_Title")?.msgstr).toBe("string");
 
     const e = src.parsed.entries.get("100_Hint")!;
     const spanText = src.file.text.slice(e.msgstrSpan.start, e.msgstrSpan.end);

@@ -12,6 +12,7 @@ import { DetailsPanelView } from "./ui/DetailsPanel";
 import { showConfirmModal, showMessageModal } from "./ui/modal";
 import { showAddQuestModal } from "./ui/addQuestModal";
 import { normalizeNewQuestRelativeFile } from "./lua/newQuestTemplate";
+import { ProductionView } from "./production/ProductionView";
 import { canvasFolderKey, loadSettings, saveSettings } from "./settings";
 import { isStringEditingTarget } from "./ui/focusUtils";
 import { ensureSharedDatalists } from "./triggers/triggerCatalog";
@@ -355,9 +356,40 @@ function openAddQuestDialog(): void {
 }
 
 const app = document.querySelector<HTMLElement>("#app")!;
+app.innerHTML = `
+  <nav class="app-mode-tabs" role="tablist" aria-label="Editor sections">
+    <button type="button" class="app-mode-tab active" id="mode-tab-quests" role="tab" aria-selected="true">Quests</button>
+    <button type="button" class="app-mode-tab" id="mode-tab-production" role="tab" aria-selected="false">Production</button>
+  </nav>
+  <div id="quests-pane" class="app-mode-pane"></div>
+  <div id="production-pane" class="app-mode-pane" hidden></div>
+`;
+const questsPane = app.querySelector<HTMLElement>("#quests-pane")!;
+const productionPane = app.querySelector<HTMLElement>("#production-pane")!;
+const productionView = new ProductionView(productionPane, {
+  getContentFolder: () => currentFolder,
+});
+window.addEventListener("pagehide", () => productionView.flushSaveView());
+window.addEventListener("beforeunload", () => productionView.flushSaveView());
+
+const questsTab = app.querySelector<HTMLButtonElement>("#mode-tab-quests")!;
+const productionTab = app.querySelector<HTMLButtonElement>("#mode-tab-production")!;
+function setAppMode(mode: "quests" | "production"): void {
+  const isQuests = mode === "quests";
+  questsTab.classList.toggle("active", isQuests);
+  questsTab.setAttribute("aria-selected", String(isQuests));
+  productionTab.classList.toggle("active", !isQuests);
+  productionTab.setAttribute("aria-selected", String(!isQuests));
+  questsPane.hidden = !isQuests;
+  productionPane.hidden = isQuests;
+  productionView.setActive(!isQuests);
+}
+questsTab.addEventListener("click", () => setAppMode("quests"));
+productionTab.addEventListener("click", () => setAppMode("production"));
+
 const settings = loadSettings();
 
-const canvas = new QuestCanvasView(app, {
+const canvas = new QuestCanvasView(questsPane, {
   onOpenFolder: () => void openFolderDialog(),
   onReload: () =>
     requestReloadOrOpen(() => void reloadFolder(currentFolder, { preserveView: true })),
@@ -382,6 +414,16 @@ canvas.setDetailsPanelWidth(settings.detailsPanelWidth);
 
 window.addEventListener("pagehide", () => canvas.flushViewChange());
 window.addEventListener("beforeunload", () => canvas.flushViewChange());
+try {
+  void getCurrentWindow()
+    .onCloseRequested(() => {
+      canvas.flushViewChange();
+      productionView.flushSaveView();
+    })
+    .catch(() => {});
+} catch {
+  // Event API unavailable (e.g. mocked environment)
+}
 
 const details = new DetailsPanelView(
   canvas.getDetailsElement(),

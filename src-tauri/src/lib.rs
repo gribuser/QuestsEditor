@@ -298,6 +298,45 @@ fn extract_catalog(lua_dir: &Path) -> Vec<CatalogItem> {
     out
 }
 
+#[derive(Serialize)]
+pub struct ProductionSourcesPayload {
+    folder: String,
+    lua_files: Vec<SourceFileBytes>,
+}
+
+#[tauri::command]
+fn load_production_sources(folder_path: String) -> Result<ProductionSourcesPayload, String> {
+    let folder = PathBuf::from(&folder_path);
+    if !folder.is_dir() {
+        return Err(format!("Folder does not exist or is not a directory: {}", folder_path));
+    }
+    let lua_dir = folder.join("Lua");
+    if !lua_dir.is_dir() {
+        return Err(format!("Selected Content folder has no Lua directory: {}", lua_dir.display()));
+    }
+    let mut paths: Vec<PathBuf> = fs::read_dir(&lua_dir)
+        .map_err(|e| format!("Failed to list {}: {}", lua_dir.display(), e))?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .map(|ext| ext.eq_ignore_ascii_case("lua"))
+                    .unwrap_or(false)
+        })
+        .collect();
+    paths.sort();
+    let mut lua_files = Vec::with_capacity(paths.len());
+    for path in paths {
+        let bytes = fs::read(&path).map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+        let rel = display_path(&path, &folder);
+        lua_files.push(make_source_file(&path, rel, bytes));
+    }
+    Ok(ProductionSourcesPayload {
+        folder: to_posix(&folder)?,
+        lua_files,
+    })
+}
+
 #[tauri::command]
 fn load_quest_sources(folder_path: String) -> Result<QuestSourcesPayload, String> {
     let folder = PathBuf::from(&folder_path);
@@ -500,7 +539,10 @@ fn write_files(writes: Vec<FileWriteRequest>) -> Result<HashMap<String, String>,
 
 #[cfg(test)]
 mod tests {
-    use super::{FileWriteRequest, fnv1a_hex, load_dialog_avatars, load_quest_sources, parse_avatar_xy, write_files};
+    use super::{
+        FileWriteRequest, fnv1a_hex, load_dialog_avatars, load_production_sources, load_quest_sources,
+        parse_avatar_xy, write_files,
+    };
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -525,6 +567,20 @@ mod tests {
             .csv_file
             .expect("csv must be found under Localization/");
         assert_eq!(csv.path, "Localization/NarrativeDialogs.csv");
+    }
+
+    #[test]
+    fn load_production_sources_reads_top_level_lua_only() {
+        let project_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let payload = load_production_sources(project_root.join("Content").to_string_lossy().to_string())
+            .expect("production sources load");
+        assert!(payload.lua_files.len() >= 15);
+        assert!(payload.lua_files.iter().all(|f| {
+            f.path.starts_with("Lua/") && !f.path["Lua/".len()..].contains('/')
+        }));
+        assert!(payload.lua_files.iter().any(|f| f.path == "Lua/50_HardcodedSoilRelated.lua"));
+        assert!(payload.lua_files.iter().any(|f| f.path == "Lua/30_BaseClasses.lua"));
+        assert!(!payload.lua_files.iter().any(|f| f.path.contains("200_GameProgress")));
     }
 
     #[test]
@@ -682,7 +738,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![load_quest_sources, write_files])
+        .invoke_handler(tauri::generate_handler![load_quest_sources, write_files, load_production_sources])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

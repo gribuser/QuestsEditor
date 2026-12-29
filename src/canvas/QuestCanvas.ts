@@ -338,13 +338,11 @@ export class QuestCanvasView {
   private scheduleViewChangeSave(): void {
     if (this.viewSaveTimer !== null) {
       window.clearTimeout(this.viewSaveTimer);
-    }
-    this.viewSaveTimer = window.setTimeout(() => {
       this.viewSaveTimer = null;
-      if (this.graph.nodes.length > 0) {
-        this.callbacks.onViewChange?.(this.getSavedView());
-      }
-    }, 200);
+    }
+    if (this.graph.nodes.length > 0 && this.boxes.size > 0) {
+      this.callbacks.onViewChange?.(this.getSavedView());
+    }
   }
 
   setStatus(text: string, isError = false): void {
