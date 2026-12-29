@@ -16,7 +16,7 @@ export interface QuestCardModel {
 }
 
 export function stripMarkupTags(text: string): string {
-  return text.replace(/<[^>]*>/g, "").replace(/\s{2,}/g, " ").trim();
+  return text.replace(/\\n/g, " ").replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim();
 }
 
 export function buildReplicaLines(tokens: string[], getText: (token: string) => string): string[] {

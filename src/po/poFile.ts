@@ -1,4 +1,5 @@
 import type { SourceSpan } from "../lua/types";
+import { normalizeEditorText, toFileNewlines } from "../data/textNewlines";
 
 export interface PoEntry {
   token: string;
@@ -184,10 +185,8 @@ export function parsePoFile(text: string): ParsedPoFile {
 export function encodePoStringValue(value: string): string {
   return (
     '"' +
-    value
+    toFileNewlines(value)
       .replace(/"/g, '\\"')
-      .replace(/\r/g, "\\r")
-      .replace(/\n/g, "\\n")
       .replace(/\t/g, "\\t") +
     '"'
   );
@@ -222,7 +221,7 @@ export function buildPoPatches(
   for (const [token, desired] of desiredByToken) {
     const entry = parsed.entries.get(token);
     if (entry) {
-      if (entry.msgstr !== desired) {
+      if (normalizeEditorText(entry.msgstr) !== normalizeEditorText(desired)) {
         patches.push({ span: entry.msgstrSpan, text: encodePoStringValue(desired) });
       }
     } else if (desired !== "") {

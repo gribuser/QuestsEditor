@@ -176,7 +176,7 @@ describe("Localization language tabs on text fields", () => {
     const hintLabel = [...newPanel.querySelectorAll<HTMLElement>("label.field-label")].find((l) => l.textContent === "Hint")!;
     const hintRow = hintLabel.parentElement!;
     const hintTabs = [...hintRow.querySelectorAll<HTMLButtonElement>(".lang-tab-btn")];
-    const hintTa = hintRow.parentElement!.querySelector("textarea")!;
+    const hintTa = hintRow.parentElement!.querySelector<HTMLElement>(".details-textarea") as unknown as HTMLElement & { value: string; placeholder: string };
     const hintToken = q120.stages[0].hint!.token!;
     const ruExpected = poSrc.parsed.entries.get(hintToken)?.msgstr ?? "";
 

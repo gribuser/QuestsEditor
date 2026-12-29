@@ -9,6 +9,7 @@ import { showConfirmModal } from "./modal";
 import { triggerStyleFor } from "../model/triggerStyles";
 import { stripMarkupTags } from "../model/questGraph";
 import { missingLanguagesForTokens } from "../model/localizationGaps";
+import { createNewlineEditor, type NewlineEditorElement } from "./newlineEditor";
 import {
   CATALOG_DATALIST_ID,
   INTERACTION_STAGES,
@@ -1457,10 +1458,8 @@ export class DetailsPanelView {
     rows: number,
     session: DraftSession,
     onTextChanged?: () => void,
-  ): HTMLTextAreaElement {
-    const ta = document.createElement("textarea");
-    ta.className = "details-textarea";
-    ta.rows = rows;
+  ): NewlineEditorElement {
+    const ta = createNewlineEditor(rows);
     ta.dataset.lang = "en";
     const token = getToken();
     ta.value = session.getTextForLang("en", token);
@@ -1479,7 +1478,7 @@ export class DetailsPanelView {
 
   private attachLangTabs(
     labelRow: HTMLElement,
-    ta: HTMLTextAreaElement,
+    ta: NewlineEditorElement,
     fieldId: string,
     getToken: () => string,
     session: DraftSession,

@@ -27,6 +27,7 @@ import type { StageDraftValues } from "../lua/fieldPatches";
 import type { LoadedFile, QuestDefinition, QuestStageInfo, TextPatch } from "../lua/types";
 import { quoteLuaString } from "../lua/patch";
 import { buildCsvPatches } from "../data/csv";
+import { normalizeEditorText } from "../data/textNewlines";
 import { buildPoPatches, type PoLanguageSource } from "../po/poFile";
 import { buildCatalogIndex, type CatalogIndex, type CatalogItem } from "../triggers/triggerCatalog";
 import {
@@ -175,17 +176,20 @@ export class DraftSession {
   private readonly questNameSet: Set<string>;
   private readonly filesBySourcePath = new Map<string, LoadedFile>();
 
+  private readonly csvOriginal: ReadonlyMap<string, string>;
+
   constructor(
-    private readonly csvOriginal: ReadonlyMap<string, string>,
+    csvOriginal: ReadonlyMap<string, string>,
     private readonly poSources: Map<string, PoLanguageSource> = new Map(),
     triggerOptions: { catalog?: CatalogItem[]; questNames?: string[]; files?: LoadedFile[] } = {},
   ) {
+    this.csvOriginal = new Map([...csvOriginal].map(([k, v]) => [k, normalizeEditorText(v)]));
     this.catalogIdx = buildCatalogIndex(triggerOptions.catalog ?? []);
     this.questNameSet = new Set(["Bootstrap", ...(triggerOptions.questNames ?? [])]);
     for (const f of triggerOptions.files ?? []) {
       this.filesBySourcePath.set(f.path, f);
     }
-    this.lastSavedCsvTexts = new Map(csvOriginal);
+    this.lastSavedCsvTexts = new Map(this.csvOriginal);
     for (const [lang, src] of this.poSources) {
       this.lastSavedPoTexts.set(lang, this.baselinePoMap(src));
     }
@@ -194,13 +198,14 @@ export class DraftSession {
   private baselinePoMap(src: PoLanguageSource): Map<string, string> {
     const m = new Map<string, string>();
     for (const [token, entry] of src.parsed.entries) {
-      m.set(token, entry.msgstr);
+      m.set(token, normalizeEditorText(entry.msgstr));
     }
     return m;
   }
 
   private poBaselineText(lang: string, token: string): string {
-    return this.poSources.get(lang)?.parsed.entries.get(token)?.msgstr ?? "";
+    const raw = this.poSources.get(lang)?.parsed.entries.get(token)?.msgstr;
+    return raw !== undefined ? normalizeEditorText(raw) : "";
   }
 
   getTriggerSectionDraft(quest: QuestDefinition, section: "StartedOn" | "ProgressOn"): TriggerSectionDraft {
@@ -241,6 +246,7 @@ export class DraftSession {
   }
 
   setPoText(lang: string, token: string, value: string): void {
+    value = normalizeEditorText(value);
     let m = this.poOverrides.get(lang);
     if (value === this.poBaselineText(lang, token)) {
       if (m) {
@@ -518,6 +524,7 @@ export class DraftSession {
   }
 
   setCsvText(token: string, value: string): void {
+    value = normalizeEditorText(value);
     if ((this.csvOriginal.get(token) ?? "") === value) {
       this.csvOverrides.delete(token);
     } else {

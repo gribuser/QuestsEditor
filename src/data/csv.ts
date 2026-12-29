@@ -103,6 +103,8 @@ export function serializeCsvField(value: string, quoted: boolean): string {
   return '"' + value.replace(/"/g, '""') + '"';
 }
 
+import { toFileNewlines } from "./textNewlines";
+
 export function buildCsvPatches(
   csvText: string,
   overrides: ReadonlyMap<string, string>,
@@ -121,9 +123,10 @@ export function buildCsvPatches(
     if (originalTexts.get(token) === newValue) {
       continue;
     }
+    const fileValue = toFileNewlines(newValue);
     const row = rowByKey.get(token);
     if (row && row.valueSpan) {
-      patches.push({ span: row.valueSpan, text: serializeCsvField(newValue, row.quoted) });
+      patches.push({ span: row.valueSpan, text: serializeCsvField(fileValue, row.quoted) });
       continue;
     }
 
@@ -139,7 +142,7 @@ export function buildCsvPatches(
       }
     }
     const group = insertsByPos.get(pos) ?? [];
-    group.push(`${token},${serializeCsvField(newValue, true)}`);
+    group.push(`${token},${serializeCsvField(fileValue, true)}`);
     insertsByPos.set(pos, group);
   }
 

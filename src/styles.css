@@ -497,6 +497,28 @@ button:hover {
   line-height: 1.4;
 }
 
+.details-textarea.nl-editor {
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  overflow-y: auto;
+  min-height: 2.5em;
+  cursor: text;
+}
+
+.details-textarea.nl-editor:empty::before {
+  content: attr(data-placeholder);
+  color: #6b7280;
+  pointer-events: none;
+}
+
+.nl-pilcrow {
+  color: #94a3b8;
+  font-size: 0.95em;
+  user-select: none;
+  pointer-events: none;
+  margin: 0 1px;
+}
+
 .details-textarea:focus,
 .text-input:focus {
   outline: none;
