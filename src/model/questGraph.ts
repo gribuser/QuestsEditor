@@ -1,5 +1,7 @@
 import type { QuestDefinition, QuestTriggerInfo, StartedOnLink } from "../lua/types";
 
+export const BOOTSTRAP_ID = "Bootstrap";
+
 export interface QuestCardModel {
   id: string;
   name: string;
@@ -10,6 +12,7 @@ export interface QuestCardModel {
   startedTriggers: QuestTriggerInfo[];
   progressTriggers: QuestTriggerInfo[];
   replicas: string[];
+  isRoot?: boolean;
 }
 
 export function stripMarkupTags(text: string): string {
@@ -35,10 +38,26 @@ export interface QuestGraphModel {
 }
 
 export function buildQuestGraph(quests: QuestDefinition[], csvTexts: Map<string, string>): QuestGraphModel {
-  const sortedQuests = [...quests].sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
-  const byId = new Map(sortedQuests.map((q) => [q.id, q]));
+  const sortedQuests = quests
+    .filter((q) => q.id !== BOOTSTRAP_ID)
+    .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
 
-  const nodes: QuestCardModel[] = sortedQuests.map((q) => ({
+  const rootNode: QuestCardModel = {
+    id: BOOTSTRAP_ID,
+    name: BOOTSTRAP_ID,
+    title: BOOTSTRAP_ID,
+    titleToken: null,
+    sourcePath: "Built-in root",
+    startedOn: [],
+    startedTriggers: [],
+    progressTriggers: [],
+    replicas: [],
+    isRoot: true,
+  };
+
+  const nodes: QuestCardModel[] = [
+    rootNode,
+    ...sortedQuests.map((q): QuestCardModel => ({
     id: q.id,
     name: q.name,
     title: q.titleToken ? csvTexts.get(q.titleToken) ?? null : null,
@@ -52,8 +71,9 @@ export function buildQuestGraph(quests: QuestDefinition[], csvTexts: Map<string,
         .map((d) => (d.token ? stripMarkupTags(csvTexts.get(d.token) ?? d.token) : ""))
         .filter((s) => s.length > 0),
     ),
-  }));
+  }))];
 
+  const byId = new Map(nodes.map((n) => [n.id, n]));
   const edges: QuestEdgeModel[] = [];
   const missingTargets: Array<{ to: string; target: string; states: string }> = [];
   const seenEdges = new Set<string>();

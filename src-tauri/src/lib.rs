@@ -1,3 +1,4 @@
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -25,12 +26,85 @@ pub struct CatalogItem {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogAvatar {
+    iconset: i64,
+    x: i64,
+    y: i64,
+    data_url: String,
+}
+
+#[derive(Serialize)]
 pub struct QuestSourcesPayload {
     folder: String,
     lua_files: Vec<SourceFileBytes>,
     csv_file: Option<SourceFileBytes>,
     po_languages: Vec<PoLanguageFiles>,
     catalog: Vec<CatalogItem>,
+    avatars: Vec<DialogAvatar>,
+}
+
+fn parse_avatar_xy(stem: &str) -> Option<(i64, i64)> {
+    let (xs, ys) = stem.split_once('_')?;
+    if xs.is_empty() || ys.is_empty() {
+        return None;
+    }
+    Some((xs.parse::<i64>().ok()?, ys.parse::<i64>().ok()?))
+}
+
+fn load_dialog_avatars(folder: &Path) -> Vec<DialogAvatar> {
+    let base = folder.join("Data").join("Icons").join("Iconsets");
+    let mut out = Vec::new();
+    if !base.is_dir() {
+        return out;
+    }
+    let mut set_dirs: Vec<(i64, PathBuf)> = Vec::new();
+    if let Ok(rd) = fs::read_dir(&base) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            if let Some(name) = entry.file_name().to_str() {
+                if let Ok(iconset) = name.parse::<i64>() {
+                    set_dirs.push((iconset, path));
+                }
+            }
+        }
+    }
+    set_dirs.sort_by_key(|(id, _)| *id);
+
+    for (iconset, dir) in set_dirs {
+        if let Ok(rd) = fs::read_dir(&dir) {
+            for entry in rd.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let fname = match entry.file_name().to_str() {
+                    Some(s) => s.to_string(),
+                    None => continue,
+                };
+                if !fname.to_ascii_lowercase().ends_with(".png") {
+                    continue;
+                }
+                let stem = &fname[..fname.len() - 4];
+                let Some((x, y)) = parse_avatar_xy(stem) else {
+                    continue;
+                };
+                if let Ok(bytes) = fs::read(&path) {
+                    out.push(DialogAvatar {
+                        iconset,
+                        x,
+                        y,
+                        data_url: format!("data:image/png;base64,{}", STANDARD.encode(&bytes)),
+                    });
+                }
+            }
+        }
+    }
+    out.sort_by_key(|a| (a.iconset, a.x, a.y));
+    out
 }
 
 #[derive(Deserialize)]
@@ -246,18 +320,6 @@ fn load_quest_sources(folder_path: String) -> Result<QuestSourcesPayload, String
     let mut seen = HashSet::new();
     collect_lua_files(&quests_dir, &folder, &mut lua_files, &mut seen)?;
 
-    let framework_file = folder.join("Lua").join("190_GameProgress.lua");
-    if framework_file.is_file() {
-        let canonical = framework_file
-            .canonicalize()
-            .unwrap_or_else(|_| framework_file.clone());
-        if seen.insert(canonical) {
-            let path = display_path(&framework_file, &folder);
-            let bytes = fs::read(&framework_file).map_err(|e| e.to_string())?;
-            lua_files.push(make_source_file(&framework_file, path, bytes));
-        }
-    }
-
     lua_files.sort_by(|a, b| a.path.cmp(&b.path));
 
     let csv_path = folder.join("Localization").join("NarrativeDialogs.csv");
@@ -311,12 +373,15 @@ fn load_quest_sources(folder_path: String) -> Result<QuestSourcesPayload, String
 
     let catalog = extract_catalog(&folder.join("Lua"));
 
+    let avatars = load_dialog_avatars(&folder);
+
     Ok(QuestSourcesPayload {
         folder: to_posix(&folder)?,
         lua_files,
         csv_file,
         po_languages,
         catalog,
+        avatars,
     })
 }
 
@@ -345,15 +410,44 @@ fn write_files(writes: Vec<FileWriteRequest>) -> Result<HashMap<String, String>,
             return Err(format!("Refusing to write non-Lua/CSV/PO file: {}", w.path));
         }
 
-        let canonical = raw
-            .canonicalize()
-            .map_err(|e| format!("Cannot resolve {}: {}", w.path, e))?;
-        let project_root = find_project_root(&canonical).ok_or_else(|| {
-            format!(
-                "{} is outside a Primitive project tree (no Primitive.uproject)",
-                w.path
-            )
-        })?;
+        let is_new_file = w.expected_hash.is_empty();
+        let (canonical, project_root) = if is_new_file {
+            if raw.exists() {
+                return Err(format!(
+                    "File already exists on disk: {}. Nothing was written — use Reload first.",
+                    w.path
+                ));
+            }
+            let parent_raw = raw
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .ok_or_else(|| format!("New file has no parent folder: {}", w.path))?;
+            let canonical_parent = parent_raw.canonicalize().map_err(|e| {
+                format!("Cannot resolve parent folder {}: {}", parent_raw.display(), e)
+            })?;
+            let pr = find_project_root(&canonical_parent).ok_or_else(|| {
+                format!(
+                    "{} is outside a Primitive project tree (no Primitive.uproject)",
+                    w.path
+                )
+            })?;
+            let file_name = raw
+                .file_name()
+                .ok_or_else(|| format!("Invalid new file path: {}", w.path))?;
+            (canonical_parent.join(file_name), pr)
+        } else {
+            let c = raw
+                .canonicalize()
+                .map_err(|e| format!("Cannot resolve {}: {}", w.path, e))?;
+            let pr = find_project_root(&c).ok_or_else(|| {
+                format!(
+                    "{} is outside a Primitive project tree (no Primitive.uproject)",
+                    w.path
+                )
+            })?;
+            (c, pr)
+        };
+
         if !canonical.starts_with(&project_root) {
             return Err(format!(
                 "Path {} is outside project root {}",
@@ -362,14 +456,16 @@ fn write_files(writes: Vec<FileWriteRequest>) -> Result<HashMap<String, String>,
             ));
         }
 
-        let current =
-            fs::read(&canonical).map_err(|e| format!("Failed to read {}: {}", w.path, e))?;
-        let current_hash = fnv1a_hex(&current);
-        if current_hash != w.expected_hash {
-            return Err(format!(
-                "File changed on disk since it was loaded: {}. Nothing was written — use Reload first.",
-                w.path
-            ));
+        if !is_new_file {
+            let current =
+                fs::read(&canonical).map_err(|e| format!("Failed to read {}: {}", w.path, e))?;
+            let current_hash = fnv1a_hex(&current);
+            if current_hash != w.expected_hash {
+                return Err(format!(
+                    "File changed on disk since it was loaded: {}. Nothing was written — use Reload first.",
+                    w.path
+                ));
+            }
         }
 
         verified.push(VerifiedWrite {
@@ -404,7 +500,7 @@ fn write_files(writes: Vec<FileWriteRequest>) -> Result<HashMap<String, String>,
 
 #[cfg(test)]
 mod tests {
-    use super::{FileWriteRequest, fnv1a_hex, load_quest_sources, write_files};
+    use super::{FileWriteRequest, fnv1a_hex, load_dialog_avatars, load_quest_sources, parse_avatar_xy, write_files};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -423,16 +519,33 @@ mod tests {
         assert!(payload.lua_files.iter().all(|f| f.bytes.len() > 0));
         let paths: Vec<&str> = payload.lua_files.iter().map(|f| f.path.as_str()).collect();
         assert!(paths.contains(&"Lua/200_GameProgress/10_Intro/101_Movement.lua"));
-        assert!(paths.contains(&"Lua/190_GameProgress.lua"));
-        let framework_count = paths
-            .iter()
-            .filter(|p| p.ends_with("190_GameProgress.lua"))
-            .count();
-        assert_eq!(framework_count, 1);
+        assert!(paths.iter().all(|p| p.starts_with("Lua/200_GameProgress/")));
+        assert!(!paths.contains(&"Lua/190_GameProgress.lua"));
         let csv = payload
             .csv_file
             .expect("csv must be found under Localization/");
         assert_eq!(csv.path, "Localization/NarrativeDialogs.csv");
+    }
+
+    #[test]
+    fn loads_dialog_avatars_sorted_with_data_urls() {
+        assert_eq!(parse_avatar_xy("0_1"), Some((0, 1)));
+        assert_eq!(parse_avatar_xy("100_12"), Some((100, 12)));
+        assert_eq!(parse_avatar_xy("bad"), None);
+        assert_eq!(parse_avatar_xy("1_2_3"), None);
+        let project_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let payload = load_quest_sources(
+            project_root.join("Content").to_string_lossy().to_string(),
+        )
+        .expect("content load");
+        let avatars = payload.avatars;
+        assert!(avatars.iter().any(|a| a.iconset == 5
+            && a.x == 0
+            && a.y == 1
+            && a.data_url.starts_with("data:image/png;base64,")));
+        assert!(avatars
+            .windows(2)
+            .all(|w| (w[0].iconset, w[0].x, w[0].y) <= (w[1].iconset, w[1].x, w[1].y)));
     }
 
     #[test]
@@ -531,6 +644,33 @@ mod tests {
         assert!(mixed.is_err());
         assert_eq!(fs::read(&a).unwrap(), b"new-a-2");
         assert_eq!(fs::read(&b).unwrap(), b"old-b");
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_files_creates_new_file_and_rejects_clobber() {
+        let dir = temp_project_dir();
+        let new_file = dir.join("new_quest.lua");
+        let path_str = new_file.to_string_lossy().to_string();
+
+        let res = write_files(vec![FileWriteRequest {
+            path: path_str.clone(),
+            expected_hash: String::new(),
+            new_bytes: b"-- created".to_vec(),
+        }])
+        .expect("new file write should succeed");
+        assert!(new_file.is_file());
+        assert_eq!(fs::read(&new_file).unwrap(), b"-- created");
+        assert!(res.contains_key(&path_str));
+
+        let clobber = write_files(vec![FileWriteRequest {
+            path: path_str.clone(),
+            expected_hash: String::new(),
+            new_bytes: b"-- clobber".to_vec(),
+        }]);
+        assert!(clobber.is_err());
+        assert_eq!(fs::read(&new_file).unwrap(), b"-- created");
 
         fs::remove_dir_all(&dir).unwrap();
     }

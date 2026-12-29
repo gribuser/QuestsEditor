@@ -43,6 +43,10 @@ export interface QuestDialogueEntryInfo {
   tokenSpan: SourceSpan | null;
   portraitSource: string | null;
   portraitZ: { value: number; span: SourceSpan } | null;
+  portraitIconset: { value: number; span: SourceSpan } | null;
+  portraitX: { value: number; span: SourceSpan } | null;
+  portraitValueSpan: SourceSpan | null;
+  itemTable: TableContainerInfo;
 }
 
 export interface QuestStageInfo {

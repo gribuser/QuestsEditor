@@ -21,7 +21,6 @@ function loadReal() {
   const projectRoot = resolve(process.cwd(), "..");
   const dir = join(projectRoot, "Content/Lua/200_GameProgress/10_Intro");
   const paths = [
-    join(projectRoot, "Content/Lua/190_GameProgress.lua"),
     ...readdirSync(dir).filter((n) => n.endsWith(".lua")).map((n) => join(dir, n)),
   ];
   const quests: QuestDefinition[] = [];
@@ -67,7 +66,10 @@ describe("UI integration render smoke test", () => {
     void details;
 
     canvas.setGraph(buildQuestGraph(quests, csv));
-    expect(container.querySelectorAll(".quest-card").length).toBe(quests.length);
+    expect(container.querySelectorAll(".quest-card").length).toBe(quests.length + 1);
+    expect(container.querySelector('.quest-card[data-quest-id="Bootstrap"]')?.classList.contains("root-card")).toBe(true);
+    canvas.selectQuest("Bootstrap");
+    expect(canvas.getSelectedId()).toBeNull();
 
     for (const q of quests) {
       expect(() => boundDetails.render(q), `render details for ${q.id}`).not.toThrow();

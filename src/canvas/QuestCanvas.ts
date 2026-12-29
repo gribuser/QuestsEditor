@@ -90,12 +90,14 @@ export class QuestCanvasView {
   private edgeEls = new Map<string, SVGGElement>();
   private dirtyIds = new Set<string>();
   private missingLocLabels = new Map<string, string[]>();
+  private questErrorReasons = new Map<string, string[]>();
   private startedGpTabOffsets = new Map<string, number>();
 
   private zoom = 1;
   private panX = 40;
   private panY = 40;
   private selectedId: string | null = null;
+  private lockedIds = new Set<string>();
 
   constructor(
     private readonly container: HTMLElement,
@@ -109,6 +111,7 @@ export class QuestCanvasView {
       onRedo?: () => void;
       onDetailsWidthChange?: (widthPx: number) => void;
       onViewChange?: (view: CanvasSavedView) => void;
+      onAddQuest?: () => void;
     },
   ) {
     this.container.innerHTML = `
@@ -131,6 +134,12 @@ export class QuestCanvasView {
             <path d="M7 3v6h9V3"></path>
             <rect x="7" y="14" width="10" height="7"></rect>
           </svg>
+        </button>
+        <button id="add-quest-btn" class="add-quest-btn" type="button" title="Add quest" aria-label="Add quest">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 5v14M5 12h14"></path>
+          </svg>
+          <span>Add quest</span>
         </button>
         <span class="toolbar-divider"></span>
         <button id="undo-btn" class="icon-btn" type="button" title="Undo (Ctrl+Z)" aria-label="Undo" disabled>
@@ -197,6 +206,9 @@ export class QuestCanvasView {
       this.fitToView();
       this.scheduleViewChangeSave();
     };
+    (this.container.querySelector("#add-quest-btn") as HTMLButtonElement).onclick = () => {
+      this.callbacks.onAddQuest?.();
+    };
 
     this.bindViewportInteractions();
     this.bindDetailsSplitter();
@@ -246,7 +258,7 @@ export class QuestCanvasView {
   }
 
   selectQuest(id: string | null): void {
-    if (id !== null && !this.cardEls.has(id)) {
+    if (id !== null && (this.lockedIds.has(id) || !this.cardEls.has(id))) {
       return;
     }
     this.selectedId = id;
@@ -257,6 +269,37 @@ export class QuestCanvasView {
 
   getSelectedId(): string | null {
     return this.selectedId;
+  }
+
+  ensureQuestCardVisible(id: string): void {
+    const box = this.boxes.get(id);
+    if (!box) return;
+    const vw = this.viewport.clientWidth || 800;
+    const vh = this.viewport.clientHeight || 600;
+    const pad = 60;
+    let changed = false;
+    const sx0 = this.panX + box.x * this.zoom;
+    const sy0 = this.panY + box.y * this.zoom;
+    const sx1 = sx0 + box.width * this.zoom;
+    const sy1 = sy0 + box.height * this.zoom;
+    if (sx0 < pad) {
+      this.panX += pad - sx0;
+      changed = true;
+    } else if (sx1 > vw - pad) {
+      this.panX -= Math.min(sx1 - (vw - pad), sx0 - pad);
+      changed = true;
+    }
+    if (sy0 < pad) {
+      this.panY += pad - sy0;
+      changed = true;
+    } else if (sy1 > vh - pad) {
+      this.panY -= Math.min(sy1 - (vh - pad), sy0 - pad);
+      changed = true;
+    }
+    if (changed) {
+      this.render();
+      this.scheduleViewChangeSave();
+    }
   }
 
   deselect(): void {
@@ -312,6 +355,35 @@ export class QuestCanvasView {
   setUndoRedoState(canUndo: boolean, canRedo: boolean): void {
     this.undoBtn.disabled = !canUndo;
     this.redoBtn.disabled = !canRedo;
+  }
+
+  setQuestErrors(errorsByQuest: ReadonlyMap<string, readonly string[]>): void {
+    this.questErrorReasons = new Map();
+    for (const [id, reasons] of errorsByQuest) {
+      this.questErrorReasons.set(id, [...reasons]);
+    }
+    for (const [id, el] of this.cardEls) {
+      this.applyQuestErrors(el, id);
+    }
+  }
+
+  private applyQuestErrors(el: HTMLElement, id: string): void {
+    const box = el.querySelector(".card-error-stars") as HTMLElement | null;
+    if (!box) return;
+    const reasons = this.questErrorReasons.get(id) ?? [];
+    box.innerHTML = "";
+    if (reasons.length === 0) {
+      box.style.display = "none";
+      return;
+    }
+    box.style.display = "flex";
+    for (const reason of reasons) {
+      const star = document.createElement("span");
+      star.className = "quest-error-star";
+      star.textContent = "*";
+      star.title = reason;
+      box.appendChild(star);
+    }
   }
 
   setMissingLocalizations(missing: ReadonlyMap<string, readonly string[]>): void {
@@ -409,13 +481,14 @@ export class QuestCanvasView {
   ): void {
     const prevBoxes = this.boxes;
     this.graph = graph;
+    this.lockedIds = new Set(graph.nodes.filter((n) => n.isRoot).map((n) => n.id));
 
     if (options?.savedView) {
       const sid = options.savedView.selectedId;
-      this.selectedId = sid && graph.nodes.some((n) => n.id === sid) ? sid : null;
+      this.selectedId = sid && graph.nodes.some((n) => n.id === sid && !n.isRoot) ? sid : null;
     } else if (!options?.preserveView) {
       this.selectedId = null;
-    } else if (this.selectedId && !graph.nodes.some((n) => n.id === this.selectedId)) {
+    } else if (this.selectedId && (!graph.nodes.some((n) => n.id === this.selectedId) || this.lockedIds.has(this.selectedId))) {
       this.selectedId = null;
     }
 
@@ -438,16 +511,29 @@ export class QuestCanvasView {
       el.style.width = `${CARD_WIDTH}px`;
 
       const titleText = node.title ?? node.titleToken ?? "(no title)";
-      el.innerHTML = `
-        <span class="dirty-badge" title="Unsaved changes">*</span>
-        <div class="card-name">${escapeHtml(node.name)}</div>
-        <div class="card-title ${node.title ? "" : "fallback"}">${escapeHtml(titleText)}</div>
-        <div class="card-replicas"></div>
-        <div class="card-loc-missing"></div>
-      `;
-      this.fillReplicaList(el, node.replicas);
-      this.applyLocMissing(el, node.id);
-      el.title = `${node.sourcePath}\nTitle token: ${node.titleToken ?? "none"}`;
+      if (node.isRoot) {
+        el.classList.add("root-card");
+        el.innerHTML = `
+          <div class="card-name">${escapeHtml(node.name)}</div>
+          <div class="card-root-note">Hardcoded root</div>
+        `;
+        el.title = "Hardcoded root (GameProgress.Bootstrap) — cannot be selected or edited";
+      } else {
+        el.innerHTML = `
+          <span class="dirty-badge" title="Unsaved changes">*</span>
+          <div class="card-name">${escapeHtml(node.name)}</div>
+          <div class="card-title ${node.title ? "" : "fallback"}">${escapeHtml(titleText)}</div>
+          <div class="card-replicas"></div>
+          <div class="card-bottom-marks">
+            <div class="card-error-stars"></div>
+            <div class="card-loc-missing"></div>
+          </div>
+        `;
+        this.fillReplicaList(el, node.replicas);
+        this.applyLocMissing(el, node.id);
+        this.applyQuestErrors(el, node.id);
+        el.title = `${node.sourcePath}\nTitle token: ${node.titleToken ?? "none"}`;
+      }
 
       const { items } = computeCardTabLayout(node);
       for (const placement of items) {
@@ -754,7 +840,7 @@ export class QuestCanvasView {
   }
 
   private startCardDrag(e: PointerEvent, id: string): void {
-    if (e.button !== 0) {
+    if (e.button !== 0 || this.lockedIds.has(id)) {
       return;
     }
     e.stopPropagation();

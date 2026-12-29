@@ -26,7 +26,6 @@ function loadPoSource() {
 function loadQuestData() {
   const questDir = join(projectRoot, "Content/Lua/200_GameProgress/10_Intro");
   const paths = [
-    join(projectRoot, "Content/Lua/190_GameProgress.lua"),
     ...readdirSync(questDir).filter((n) => n.endsWith(".lua")).map((n) => join(questDir, n)),
   ];
   const files: LoadedFile[] = paths.map((p) => {

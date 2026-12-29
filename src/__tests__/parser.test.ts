@@ -31,7 +31,7 @@ function listLuaFiles(dir: string): string[] {
 }
 
 function loadAll() {
-  const fullPaths = [frameworkPath, ...listLuaFiles(questDir)];
+  const fullPaths = listLuaFiles(questDir);
   const files = fullPaths.map((p) =>
     decodeLuaFile(relative(projectRoot, p).replace(/\\/g, "/"), new Uint8Array(readFileSync(p))),
   );
@@ -79,8 +79,8 @@ describe("quest extraction", () => {
     const { quests, csvTexts } = loadAll();
     const byId = new Map(quests.map((q) => [q.id, q]));
 
-    expect(byId.size).toBeGreaterThanOrEqual(20);
-    expect(byId.has("Bootstrap")).toBe(true);
+    expect(byId.size).toBeGreaterThanOrEqual(19);
+    expect(byId.has("Bootstrap")).toBe(false);
     expect(byId.has("Intro.101")).toBe(true);
     expect(byId.has("TechProgress.Master")).toBe(true);
 
@@ -105,6 +105,10 @@ describe("quest extraction", () => {
 
     const bootstrapToTech = graph.edges.find((e) => e.from === "Bootstrap" && e.to === "TechProgress.Master");
     expect(bootstrapToTech).toBeDefined();
+    const rootNode = graph.nodes.find((n) => n.id === "Bootstrap")!;
+    expect(rootNode.isRoot).toBe(true);
+    expect(rootNode.name).toBe("Bootstrap");
+    expect(graph.nodes.find((n) => n.id === "TechProgress.Master")?.isRoot).toBeFalsy();
 
     const node101 = graph.nodes.find((n) => n.id === "Intro.101")!;
     expect(node101.title).toContain("Learn character movement");

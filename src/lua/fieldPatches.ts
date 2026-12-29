@@ -287,6 +287,16 @@ export interface ReplicaDraftValues {
   present: boolean;
   tokenText: string;
   portraitText: string;
+  portraitSetText: string;
+  portraitXText: string;
+}
+
+export function isValidPortraitDraft(d: Pick<ReplicaDraftValues, "portraitSetText" | "portraitXText" | "portraitText">): boolean {
+  return (
+    /^-?\d+$/.test(d.portraitSetText.trim()) &&
+    /^-?\d+$/.test(d.portraitXText.trim()) &&
+    /^-?\d+$/.test(d.portraitText.trim())
+  );
 }
 
 export interface StageDraftValues {
@@ -334,8 +344,8 @@ export function validateStageDraft(_stage: QuestStageInfo, draft: StageDraftValu
     if (!isValidTokenText(d.tokenText)) {
       errors.push(`${stageLabel}: Replica TextToken ${j + 1} must not be empty`);
     }
-    if (!/^-?\d+$/.test(d.portraitText.trim())) {
-      errors.push(`${stageLabel}: PortraitIcon icon index must be an integer`);
+    if (!isValidPortraitDraft(d)) {
+      errors.push(`${stageLabel}: PortraitIcon must be selected (None is not allowed)`);
     }
   });
 
@@ -375,7 +385,16 @@ export function isStageDraftDirty(stage: QuestStageInfo, draft: StageDraftValues
     if (orig.token !== null && pd.tokenText.trim() !== orig.token) {
       return true;
     }
-    if (orig.portraitZ && Number(pd.portraitText.trim()) !== orig.portraitZ.value) {
+    if (orig.portraitZ && orig.portraitX && orig.portraitIconset) {
+      if (
+        !isValidPortraitDraft(pd) ||
+        Number(pd.portraitSetText.trim()) !== orig.portraitIconset.value ||
+        Number(pd.portraitXText.trim()) !== orig.portraitX.value ||
+        Number(pd.portraitText.trim()) !== orig.portraitZ.value
+      ) {
+        return true;
+      }
+    } else if (pd.portraitText.trim() !== "") {
       return true;
     }
   }
@@ -448,8 +467,11 @@ export function buildStageLuaPatches(
   const dlgRemovalPatches: TextPatch[] = [];
   const newReplicaItemsLua: string[] = [];
 
-  const replicaItemLua = (d: { tokenText: string; portraitText: string }) =>
-    `{ TextToken = ${quoteLuaString(d.tokenText.trim())}, PortraitIcon = {5, 0, ${Number(d.portraitText.trim())}} }`;
+  const portraitTripleLua = (d: Pick<ReplicaDraftValues, "portraitSetText" | "portraitXText" | "portraitText">) =>
+    `{${Number(d.portraitSetText.trim())}, ${Number(d.portraitXText.trim())}, ${Number(d.portraitText.trim())}}`;
+
+  const replicaItemLua = (d: ReplicaDraftValues) =>
+    `{ TextToken = ${quoteLuaString(d.tokenText.trim())}, PortraitIcon = ${portraitTripleLua(d)} }`;
 
   for (const d of draft.dialogue) {
     if (d.origIndex === null) {
@@ -474,8 +496,20 @@ export function buildStageLuaPatches(
       if (orig.tokenSpan && orig.token !== null && t !== orig.token) {
         dlgValuePatches.push({ span: orig.tokenSpan, text: quoteLuaString(t) });
       }
-      if (orig.portraitZ && Number(d.portraitText.trim()) !== orig.portraitZ.value) {
-        dlgValuePatches.push({ span: orig.portraitZ.span, text: String(Number(d.portraitText.trim())) });
+      if (!orig.portraitValueSpan) {
+        dlgValuePatches.push(insertTableFieldPatch(fileText, orig.itemTable, "PortraitIcon", portraitTripleLua(d)));
+      } else if (orig.portraitIconset && orig.portraitX && orig.portraitZ) {
+        if (Number(d.portraitSetText.trim()) !== orig.portraitIconset.value) {
+          dlgValuePatches.push({ span: orig.portraitIconset.span, text: String(Number(d.portraitSetText.trim())) });
+        }
+        if (Number(d.portraitXText.trim()) !== orig.portraitX.value) {
+          dlgValuePatches.push({ span: orig.portraitX.span, text: String(Number(d.portraitXText.trim())) });
+        }
+        if (Number(d.portraitText.trim()) !== orig.portraitZ.value) {
+          dlgValuePatches.push({ span: orig.portraitZ.span, text: String(Number(d.portraitText.trim())) });
+        }
+      } else {
+        dlgValuePatches.push({ span: orig.portraitValueSpan, text: portraitTripleLua(d) });
       }
     }
   }

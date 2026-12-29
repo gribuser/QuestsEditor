@@ -294,15 +294,21 @@ function extractDialogue(table: TableConstructorExpression, text: string): Quest
     const portraitField = findNamedField(item, "PortraitIcon");
     const portraitSpan = portraitField ? spanOf(portraitField.value) : null;
 
+    let portraitIconset: { value: number; span: SourceSpan } | null = null;
+    let portraitX: { value: number; span: SourceSpan } | null = null;
     let portraitZ: { value: number; span: SourceSpan } | null = null;
     if (portraitField && isTableExpr(portraitField.value)) {
       const values = portraitField.value.fields.filter((f) => f.type === "TableValue");
       if (values.length >= 3) {
+        const sNode = (values[0] as { value: Expression }).value;
+        const xNode = (values[1] as { value: Expression }).value;
         const zNode = (values[2] as { value: Expression }).value;
+        const sVal = numericValue(sNode);
+        const xVal = numericValue(xNode);
         const zVal = numericValue(zNode);
-        if (zVal !== null) {
-          portraitZ = { value: zVal, span: spanOf(zNode) };
-        }
+        if (sVal !== null) portraitIconset = { value: sVal, span: spanOf(sNode) };
+        if (xVal !== null) portraitX = { value: xVal, span: spanOf(xNode) };
+        if (zVal !== null) portraitZ = { value: zVal, span: spanOf(zNode) };
       }
     }
 
@@ -314,6 +320,10 @@ function extractDialogue(table: TableConstructorExpression, text: string): Quest
         ? text.slice(portraitSpan.start, portraitSpan.end).replace(/\s+/g, " ")
         : null,
       portraitZ,
+      portraitIconset,
+      portraitX,
+      portraitValueSpan: portraitSpan,
+      itemTable: makeTableInfo(item, text),
     });
   }
   return entries;

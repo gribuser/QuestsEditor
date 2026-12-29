@@ -13,7 +13,6 @@ const projectRoot = resolve(process.cwd(), "..");
 function setupDiskAndSession() {
   const dir = join(projectRoot, "Content/Lua/200_GameProgress/10_Intro");
   const paths = [
-    join(projectRoot, "Content/Lua/190_GameProgress.lua"),
     ...readdirSync(dir).filter((n) => n.endsWith(".lua")).map((n) => join(dir, n)),
   ];
   const files: LoadedFile[] = paths.map((p) => {

@@ -1,5 +1,8 @@
 import type { QuestDefinition, QuestStageInfo } from "../lua/types";
-import { isValidTokenText, makeEmptyStageInfo, parseFlagsInput } from "../lua/fieldPatches";
+import { isValidTokenText, makeEmptyStageInfo, parseFlagsInput, type ReplicaDraftValues } from "../lua/fieldPatches";
+import type { DialogAvatar } from "../data/loadSources";
+
+let closeOpenPortraitMenu: (() => void) | null = null;
 import type { DraftSession, StageDraftValues } from "../model/draftStore";
 import type { TriggerSectionDraft } from "../triggers/triggerDraft";
 import { showConfirmModal } from "./modal";
@@ -36,6 +39,7 @@ export class DetailsPanelView {
     private readonly sessionGetter: () => DraftSession,
     private readonly onDraftChanged: () => void,
     private readonly allQuestsGetter: () => QuestDefinition[] = () => [],
+    private readonly avatarsGetter: () => DialogAvatar[] = () => [],
   ) {}
 
   private captureOpenDetails(): Map<string, boolean> {
@@ -473,9 +477,9 @@ export class DetailsPanelView {
           const replicaLabel = document.createElement("label");
           replicaLabel.className = "field-label";
           replicaLabel.textContent = "Replica";
-          labelRow.appendChild(replicaLabel);
 
           if (!d.present) {
+            labelRow.appendChild(replicaLabel);
             const pendingLabel = document.createElement("span");
             pendingLabel.className = "field-hint";
             pendingLabel.textContent = "will be removed on Save";
@@ -513,30 +517,13 @@ export class DetailsPanelView {
             input: tokenInput,
             getToken: () => (d.present ? (draft.dialogue[dlgIdx]?.tokenText ?? "").trim() : ""),
           });
-          labelRow.appendChild(tokenInput);
-
-          const portraitWrap = document.createElement("span");
-          portraitWrap.className = "portrait-inline";
-          const pLabel = document.createElement("span");
-          pLabel.className = "field-label";
-          pLabel.textContent = "PortraitIcon";
-          const pInput = document.createElement("input");
-          pInput.type = "text";
-          pInput.inputMode = "numeric";
-          pInput.className = "text-input portrait-input";
-          pInput.title = "PortraitIcon third value (first two numbers preserved on write)";
-          pInput.value = d.portraitText;
-          pInput.addEventListener("input", (e) => {
-            if (!isNativeHistoryInput(e)) {
-              session.checkpointForInput("portrait:" + quest.id + ":" + stage.index + ":" + dlgIdx);
-            }
-            d.portraitText = pInput.value;
-            const ok = /^-?\d+$/.test(pInput.value.trim());
-            pInput.classList.toggle("invalid", !ok);
-            this.onDraftChanged();
-          });
-          portraitWrap.append(pLabel, pInput);
+          const portraitWrap = this.makePortraitSelect(d, session);
           labelRow.appendChild(portraitWrap);
+          const colonSep = document.createElement("span");
+          colonSep.className = "portrait-rep-sep";
+          colonSep.textContent = ":";
+          labelRow.appendChild(colonSep);
+          labelRow.appendChild(tokenInput);
 
           const removeReplicaBtn = this.makeSmallActionButton("×", "hint-remove-btn", "Remove replica");
           removeReplicaBtn.addEventListener("click", () => {
@@ -1253,6 +1240,165 @@ export class DetailsPanelView {
       });
       parent.appendChild(ta);
     }
+  }
+
+  private makePortraitSelect(d: ReplicaDraftValues, session: DraftSession): HTMLElement {
+    const root = document.createElement("span");
+    root.className = "portrait-select";
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "portrait-select-btn";
+    btn.setAttribute("aria-haspopup", "listbox");
+    btn.setAttribute("aria-expanded", "false");
+
+    const menu = document.createElement("div");
+    menu.className = "portrait-select-menu";
+    menu.setAttribute("role", "listbox");
+    menu.hidden = true;
+
+    root.append(btn, menu);
+
+    const getIconset = () => {
+      const n = Number(d.portraitSetText.trim());
+      return d.portraitSetText.trim() !== "" && Number.isInteger(n) ? n : 5;
+    };
+    const getOptions = () =>
+      this.avatarsGetter()
+        .filter((a) => a.iconset === getIconset())
+        .slice()
+        .sort((a, b) => a.x - b.x || a.y - b.y);
+
+    const renderBtn = () => {
+      const iconset = getIconset();
+      const options = getOptions();
+      const hasCoords = /^-?\d+$/.test(d.portraitXText.trim()) && /^-?\d+$/.test(d.portraitText.trim());
+      const x = Number(d.portraitXText.trim());
+      const y = Number(d.portraitText.trim());
+      const found = hasCoords && d.portraitText.trim() !== "" ? options.find((a) => a.x === x && a.y === y) : undefined;
+
+      btn.innerHTML = "";
+      const lbl = document.createElement("span");
+      lbl.className = "portrait-select-label";
+      if (found) {
+        const img = document.createElement("img");
+        img.className = "portrait-thumb";
+        img.width = 20;
+        img.height = 20;
+        img.alt = "";
+        img.src = found.dataUrl;
+        btn.appendChild(img);
+        lbl.textContent = `${found.x}:${found.y}`;
+        btn.classList.remove("invalid");
+        btn.title = `PortraitIcon {${iconset}, ${found.x}, ${found.y}}`;
+      } else if (hasCoords && d.portraitText.trim() !== "") {
+        lbl.textContent = `${x}:${y}`;
+        btn.classList.add("invalid");
+        btn.title = `Avatar ${iconset}/${x}_${y}.png not found in Iconsets/${iconset}`;
+      } else {
+        lbl.textContent = "None";
+        btn.classList.add("invalid");
+        btn.title = "PortraitIcon must be selected (None is not allowed)";
+      }
+      btn.appendChild(lbl);
+      const caret = document.createElement("span");
+      caret.className = "portrait-select-caret";
+      caret.textContent = "▾";
+      btn.appendChild(caret);
+    };
+
+    const onDocClick = (ev: MouseEvent) => {
+      if (!root.contains(ev.target as Node)) {
+        closeMenu();
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.stopPropagation();
+        closeMenu();
+      }
+    };
+    const closeMenu = () => {
+      menu.hidden = true;
+      btn.setAttribute("aria-expanded", "false");
+      document.removeEventListener("click", onDocClick);
+      document.removeEventListener("keydown", onKeyDown, true);
+      if (closeOpenPortraitMenu === closeMenu) {
+        closeOpenPortraitMenu = null;
+      }
+    };
+    const choose = (apply: () => void) => {
+      session.checkpoint();
+      apply();
+      renderBtn();
+      closeMenu();
+      this.onDraftChanged();
+    };
+    const openMenu = () => {
+      closeOpenPortraitMenu?.();
+      closeOpenPortraitMenu = closeMenu;
+      menu.innerHTML = "";
+
+      const options = getOptions();
+      if (options.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "portrait-select-option";
+        empty.textContent = `No PNG avatars in Iconsets/${getIconset()}`;
+        menu.appendChild(empty);
+      }
+
+      const curX = Number(d.portraitXText.trim());
+      const curY = Number(d.portraitText.trim());
+      for (const a of options) {
+        const opt = document.createElement("div");
+        opt.className =
+          "portrait-select-option" +
+          (d.portraitText.trim() !== "" && a.x === curX && a.y === curY && a.iconset === getIconset() ? " selected" : "");
+        opt.setAttribute("role", "option");
+        opt.dataset.iconset = String(a.iconset);
+        opt.dataset.x = String(a.x);
+        opt.dataset.y = String(a.y);
+        opt.title = `PortraitIcon {${a.iconset}, ${a.x}, ${a.y}} — Iconsets/${a.iconset}/${a.x}_${a.y}.png`;
+
+        const img = document.createElement("img");
+        img.className = "portrait-thumb";
+        img.width = 20;
+        img.height = 20;
+        img.alt = "";
+        img.src = a.dataUrl;
+        const textSpan = document.createElement("span");
+        textSpan.className = "portrait-option-coords";
+        textSpan.textContent = `${a.x}:${a.y}`;
+        opt.append(img, textSpan);
+
+        opt.addEventListener("click", (e) => {
+          e.stopPropagation();
+          choose(() => {
+            d.portraitSetText = String(a.iconset);
+            d.portraitXText = String(a.x);
+            d.portraitText = String(a.y);
+          });
+        });
+        menu.appendChild(opt);
+      }
+
+      menu.hidden = false;
+      btn.setAttribute("aria-expanded", "true");
+      document.addEventListener("click", onDocClick);
+      document.addEventListener("keydown", onKeyDown, true);
+    };
+
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (menu.hidden) {
+        openMenu();
+      } else {
+        closeMenu();
+      }
+    });
+
+    renderBtn();
+    return root;
   }
 
   private makeTokenInput(

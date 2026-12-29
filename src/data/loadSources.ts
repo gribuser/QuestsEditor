@@ -19,12 +19,20 @@ interface RawPoLang {
   po_files: RawFile[];
 }
 
+export interface DialogAvatar {
+  iconset: number;
+  x: number;
+  y: number;
+  dataUrl: string;
+}
+
 interface RawPayload {
   folder: string;
   lua_files: RawFile[];
   csv_file: RawFile | null;
   po_languages?: RawPoLang[];
   catalog?: CatalogItem[];
+  avatars?: DialogAvatar[];
 }
 
 export interface LoadedQuestData {
@@ -35,6 +43,7 @@ export interface LoadedQuestData {
   csvFile: LoadedFile | null;
   poSources: Map<string, PoLanguageSource>;
   catalog: CatalogItem[];
+  avatars: DialogAvatar[];
   parseErrors: string[];
 }
 
@@ -89,6 +98,7 @@ export async function loadQuestSourcesFromTauri(folderPath: string): Promise<Loa
     csvFile,
     poSources,
     catalog: raw.catalog ?? [],
+    avatars: raw.avatars ?? [],
     parseErrors,
   };
 }

@@ -1,14 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
-import { loadQuestSourcesFromTauri, type LoadedQuestData } from "./data/loadSources";
+import { loadQuestSourcesFromTauri, type DialogAvatar, type LoadedQuestData } from "./data/loadSources";
 import { buildQuestGraph, buildReplicaLines } from "./model/questGraph";
 import { collectQuestLocalizationTokens, missingLanguagesForTokens } from "./model/localizationGaps";
+import { computeQuestErrorReasons } from "./model/questErrors";
 import { DraftSession } from "./model/draftStore";
-import type { QuestDefinition } from "./lua/types";
+import type { LoadedFile, QuestDefinition } from "./lua/types";
 import { QuestCanvasView } from "./canvas/QuestCanvas";
 import { DetailsPanelView } from "./ui/DetailsPanel";
 import { showConfirmModal, showMessageModal } from "./ui/modal";
+import { showAddQuestModal } from "./ui/addQuestModal";
+import { normalizeNewQuestRelativeFile } from "./lua/newQuestTemplate";
 import { canvasFolderKey, loadSettings, saveSettings } from "./settings";
 import { isStringEditingTarget } from "./ui/focusUtils";
 import { ensureSharedDatalists } from "./triggers/triggerCatalog";
@@ -19,8 +22,14 @@ const STORAGE_KEY = "questseditor.contentFolder";
 let currentFolder = localStorage.getItem(STORAGE_KEY) || DEFAULT_FOLDER;
 let data: LoadedQuestData | null = null;
 let quests: QuestDefinition[] = [];
+let avatars: DialogAvatar[] = [];
 let session = new DraftSession(new Map());
 let lastEdgeCount = 0;
+let graphQuestIdsKey = "";
+
+function allQuests(): QuestDefinition[] {
+  return [...quests, ...session.getAddedQuestDefinitions()];
+}
 
 function formatDisplayPath(path: string): string {
   return path.replace(/\//g, "\\");
@@ -36,7 +45,7 @@ function refreshLocalizationWarnings(): void {
     ...session.listPoSources().map((src) => ({ id: src.lang, label: src.lang.slice(0, 2).toUpperCase() })),
   ];
   const missing = new Map<string, string[]>();
-  for (const q of quests) {
+  for (const q of allQuests()) {
     const tokens = collectQuestLocalizationTokens(q, session);
     const labels = missingLanguagesForTokens(tokens, langs, (langId, tok) => session.getTextForLang(langId, tok));
     if (labels.length > 0) {
@@ -46,16 +55,42 @@ function refreshLocalizationWarnings(): void {
   canvas.setMissingLocalizations(missing);
 }
 
+function refreshQuestErrors(): void {
+  const errors = new Map<string, string[]>();
+  for (const q of allQuests()) {
+    const reasons = computeQuestErrorReasons(q, session, avatars);
+    if (reasons.length > 0) {
+      errors.set(q.id, reasons);
+    }
+  }
+  canvas.setQuestErrors(errors);
+}
+
+function syncQuestGraphMembership(): void {
+  if (!data) return;
+  const all = allQuests();
+  const key = all.map((q) => q.id).join("\u0000");
+  if (key === graphQuestIdsKey) {
+    return;
+  }
+  graphQuestIdsKey = key;
+  const graph = buildQuestGraph(all, session.getCsvSnapshot());
+  lastEdgeCount = graph.edges.length;
+  canvas.setGraph(graph, { preserveView: true, preservePositions: true });
+}
+
 function refreshDirtyUi(): void {
-  const dirty = session.dirtyQuestIds(quests);
+  syncQuestGraphMembership();
+  const dirty = session.dirtyQuestIds(allQuests());
   canvas.setDirtyQuests(dirty);
   canvas.setUndoRedoState(session.canUndo, session.canRedo);
   refreshLocalizationWarnings();
+  refreshQuestErrors();
   void updateWindowTitle(currentFolder, dirty.size > 0);
 }
 
 function syncTitlesAfterHistory(): void {
-  for (const q of quests) {
+  for (const q of allQuests()) {
     if (!q.hasPlayerQuest) {
       continue;
     }
@@ -80,16 +115,16 @@ function computeDraftReplicas(q: QuestDefinition): string[] {
 
 function performUndo(): void {
   if (session.undo()) {
-    renderDetails();
     refreshDirtyUi();
+    renderDetails();
     syncTitlesAfterHistory();
   }
 }
 
 function performRedo(): void {
   if (session.redo()) {
-    renderDetails();
     refreshDirtyUi();
+    renderDetails();
     syncTitlesAfterHistory();
   }
 }
@@ -98,7 +133,7 @@ function findQuestById(id: string | null): QuestDefinition | null {
   if (!id) {
     return null;
   }
-  return quests.find((q) => q.id === id) ?? null;
+  return allQuests().find((q) => q.id === id) ?? null;
 }
 
 function renderDetails(): void {
@@ -114,7 +149,11 @@ async function reloadFolder(
     const loaded = await loadQuestSourcesFromTauri(folder);
     data = loaded;
     quests = loaded.quests;
-    ensureSharedDatalists(loaded.catalog, loaded.quests.map((q) => q.id));
+    avatars = loaded.avatars;
+    ensureSharedDatalists(
+      loaded.catalog,
+      [...new Set(["Bootstrap", ...loaded.quests.map((q) => q.id)])],
+    );
     if (!options?.keepDirty) {
       session = new DraftSession(loaded.csvTexts, loaded.poSources, {
         catalog: loaded.catalog,
@@ -133,6 +172,7 @@ async function reloadFolder(
       preservePositions: options?.preserveView,
       savedView: options?.preserveView ? null : settings.canvasViews[canvasFolderKey(folder)] ?? null,
     });
+    graphQuestIdsKey = allQuests().map((q) => q.id).join("\u0000");
     refreshDirtyUi();
     renderDetails();
 
@@ -148,7 +188,7 @@ async function reloadFolder(
 }
 
 function requestReloadOrOpen(action: () => void): void {
-  const dirty = session.dirtyQuestIds(quests);
+  const dirty = session.dirtyQuestIds(allQuests());
   if (dirty.size > 0) {
     showConfirmModal(
       "Discard unsaved changes?",
@@ -180,7 +220,7 @@ async function saveAll(): Promise<void> {
   if (!data) {
     return;
   }
-  const plan = session.buildSavePlan(quests, data.files, data.csvFile);
+  const plan = session.buildSavePlan(allQuests(), data.files, data.csvFile);
 
   if (plan.errors.length > 0) {
     const preview = plan.errors.slice(0, 15).join("\n");
@@ -202,11 +242,116 @@ async function saveAll(): Promise<void> {
     syncTitlesAfterHistory();
     const count = Object.keys(hashes).length;
     canvas.setStatus(
-      `Saved ${count} file${count === 1 ? "" : "s"}. ${quests.length} quests, ${lastEdgeCount} links.`,
+      `Saved ${count} file${count === 1 ? "" : "s"}. ${allQuests().length} quests, ${lastEdgeCount} links.`,
     );
   } catch (err) {
     showMessageModal("Save failed", err instanceof Error ? err.message : String(err));
   }
+}
+
+function openAddQuestDialog(): void {
+  if (!data) return;
+  const loadedData = data;
+  const all = allQuests();
+  const selectedIdRaw = canvas.getSelectedId();
+  const selectedQuestId = selectedIdRaw && selectedIdRaw !== "Bootstrap" ? selectedIdRaw : null;
+  const selectedQuest = selectedIdRaw ? findQuestById(selectedIdRaw) : null;
+  const defaultTargetPath = selectedQuest ? selectedQuest.sourcePath : null;
+
+  const sourceFiles = session
+    .getAllSourceFiles(loadedData.files)
+    .filter((f) => f.path.toLowerCase().endsWith(".lua"));
+
+  const defaultDirRel = (() => {
+    if (defaultTargetPath) {
+      const m = defaultTargetPath.replace(/\\/g, "/").match(/^Lua\/200_GameProgress\/([^/]+)\//i);
+      if (m) return m[1];
+    }
+    return sourceFiles.some((f) => f.path.startsWith("Lua/200_GameProgress/10_Intro/")) ? "10_Intro" : "";
+  })();
+
+  const contentFolderPosix = currentFolder.replace(/\\/g, "/").replace(/\/+$/, "");
+
+  showAddQuestModal({
+    existingQuestIds: all.map((q) => q.id),
+    sourceFiles: sourceFiles.map((f) => ({ path: f.path, absPath: f.absPath, hash: f.hash })),
+    selectedQuestId,
+    defaultTargetPath,
+    defaultDirRel,
+    onSubmit: (params) => {
+      try {
+        if (allQuests().some((q) => q.id === params.questName) || params.questName.toLowerCase() === "bootstrap") {
+          return `Quest "${params.questName}" already exists or is reserved`;
+        }
+
+        const combinedFiles = session.getAllSourceFiles(loadedData.files);
+        let targetFile: LoadedFile | null = null;
+        let isNewFile = false;
+
+        if (params.isNewFile) {
+          const norm = normalizeNewQuestRelativeFile(params.newRelFileInput);
+          if (!norm.ok) return norm.error;
+
+          const dirPrefixLower = (norm.dirRel ? `Lua/200_GameProgress/${norm.dirRel}/` : "Lua/200_GameProgress/").toLowerCase();
+          const existingSamePath = combinedFiles.find((f) => f.path.toLowerCase() === norm.relPath.toLowerCase());
+          if (existingSamePath && existingSamePath.hash !== "") {
+            return `File already exists: ${norm.relPath} — choose it from the file list`;
+          }
+          for (const f of combinedFiles) {
+            const fpNorm = f.path.replace(/\\/g, "/");
+            const fpDir = fpNorm.slice(0, fpNorm.lastIndexOf("/") + 1).toLowerCase();
+            if (fpDir !== dirPrefixLower) continue;
+            const base = fpNorm.slice(fpNorm.lastIndexOf("/") + 1);
+            const m = base.match(/^(\d+)_/);
+            if (m && Number(m[1]) === norm.prefixNum && f.path.toLowerCase() !== norm.relPath.toLowerCase()) {
+              return `Numeric prefix ${norm.prefixNum}_ is already used by "${base}" in this folder — choose another leading number`;
+            }
+          }
+
+          if (existingSamePath) {
+            targetFile = existingSamePath;
+            isNewFile = false;
+          } else {
+            const template =
+              combinedFiles.find((f) => f.hash !== "" && f.path.toLowerCase().startsWith(dirPrefixLower)) ??
+              combinedFiles.find((f) => f.hash !== "") ??
+              null;
+            targetFile = {
+              path: norm.relPath,
+              absPath: `${contentFolderPosix}/${norm.relPath}`,
+              text: "",
+              encoding: template?.encoding ?? "utf-8",
+              hasBom: template?.hasBom ?? true,
+              hash: "",
+            };
+            isNewFile = true;
+          }
+        } else {
+          if (!params.selectedSourceFile) return "Choose a target file";
+          targetFile = combinedFiles.find((f) => f.path === params.targetPath) ?? null;
+          if (!targetFile) return `Target file not found: ${params.targetPath}`;
+          isNewFile = targetFile.hash === "";
+        }
+
+        const created = session.createQuestDraft({
+          id: params.questName,
+          targetFile,
+          isNewFile,
+          startedOnQuestId: selectedQuestId,
+        });
+        ensureSharedDatalists(loadedData.catalog, [...new Set(["Bootstrap", ...allQuests().map((q) => q.id)])]);
+        refreshDirtyUi();
+        syncTitlesAfterHistory();
+        canvas.selectQuest(created.id);
+        canvas.ensureQuestCardVisible(created.id);
+        renderDetails();
+        canvas.setStatus(`Added quest ${created.id} (unsaved draft — press Save to write to disk)`);
+        return null;
+      } catch (err) {
+        return err instanceof Error ? err.message : String(err);
+      }
+    },
+  });
 }
 
 const app = document.querySelector<HTMLElement>("#app")!;
@@ -217,6 +362,7 @@ const canvas = new QuestCanvasView(app, {
   onReload: () =>
     requestReloadOrOpen(() => void reloadFolder(currentFolder, { preserveView: true })),
   onSave: () => void saveAll(),
+  onAddQuest: () => openAddQuestDialog(),
   onSelectQuest: () => renderDetails(),
   onTriggerTabClick: (args) => {
     details.triggerTabTarget = { section: args.section, eventName: args.eventName };
@@ -250,7 +396,8 @@ const details = new DetailsPanelView(
       canvas.updateCardReplicas(selected.id, computeDraftReplicas(selected));
     }
   },
-  () => quests,
+  () => allQuests(),
+  () => avatars,
 );
 
 window.addEventListener("keydown", (e) => {

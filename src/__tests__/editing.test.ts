@@ -15,7 +15,6 @@ const questDir = join(projectRoot, "Content/Lua/200_GameProgress/10_Intro");
 
 function loadSimulatedDisk() {
   const paths = [
-    join(projectRoot, "Content/Lua/190_GameProgress.lua"),
     ...readdirSync(questDir)
       .filter((n) => n.endsWith(".lua"))
       .map((n) => join(questDir, n)),
@@ -726,6 +725,12 @@ describe("Dialogue replicas add/remove and Auto token generation", () => {
     session.addReplicaDraftToStage(sd, q); // "+" next to Dialogue none
     session.addReplicaDraftToStage(sd, q); // "Add replica" below rows
     expect(sd.dialogue).toHaveLength(2);
+    expect(sd.dialogue[0].portraitText).toBe("");
+    expect(sd.dialogue[1].portraitText).toBe("");
+    const blockedPlan = session.buildSavePlan(quests, files, csvFile);
+    expect(blockedPlan.writes).toEqual([]);
+    expect(blockedPlan.errors.some((e) => e.includes("PortraitIcon"))).toBe(true);
+    sd.dialogue[0].portraitText = "0";
     const t1 = sd.dialogue[0].tokenText;
     const t2 = sd.dialogue[1].tokenText;
     sd.dialogue[1].portraitText = "3";
@@ -766,6 +771,7 @@ describe("Dialogue replicas add/remove and Auto token generation", () => {
     sd.dialogue[origDlgCount - 1].present = false;
     session.addReplicaDraftToStage(sd, q);
     const newToken = sd.dialogue[sd.dialogue.length - 1].tokenText;
+    sd.dialogue[sd.dialogue.length - 1].portraitText = "1";
     session.setCsvText(newToken, "Replacement new replica");
     // Put invalid text on removed replica -> must be ignored by validation
     sd.dialogue[origDlgCount - 1].portraitText = "invalid";

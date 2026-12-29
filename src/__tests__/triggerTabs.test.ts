@@ -19,7 +19,6 @@ function loadQuests() {
   const projectRoot = resolve(process.cwd(), "..");
   const dir = join(projectRoot, "Content/Lua/200_GameProgress/10_Intro");
   const paths = [
-    join(projectRoot, "Content/Lua/190_GameProgress.lua"),
     ...readdirSync(dir).filter((n) => n.endsWith(".lua")).map((n) => join(dir, n)),
   ];
   const quests: QuestDefinition[] = [];
@@ -53,15 +52,20 @@ describe("trigger styles map", () => {
 
 describe("parser trigger extraction for StartedOn and ProgressOn", () => {
   it("extracts trigger lists in table order with event names", () => {
-    const { quests } = loadQuests();
+    const { quests, csv } = loadQuests();
     const q101 = quests.find((q) => q.id === "Intro.101")!;
     expect(q101.startedOnTriggers.map((t) => t.eventName)).toEqual(["GameProgress"]);
     expect(q101.progressOnTriggers.map((t) => t.eventName)).toEqual(["LocationReached"]);
     expect(q101.startedOnTriggers[0].eventKeySource).toBe("P2PDOM.GameProgressEvents.GameProgress");
 
-    // Bootstrap has DirectTrigger in ProgressOn
-    const boot = quests.find((q) => q.id === "Bootstrap")!;
-    expect(boot.progressOnTriggers.map((t) => t.eventName)).toContain("DirectTrigger");
+    // Bootstrap is not parsed from quest files; graph fakes hardcoded root node with no trigger tabs
+    expect(quests.find((q) => q.id === "Bootstrap")).toBeUndefined();
+    const graph = buildQuestGraph(quests, csv);
+    const rootNode = graph.nodes.find((n) => n.id === "Bootstrap")!;
+    expect(rootNode.isRoot).toBe(true);
+    expect(rootNode.name).toBe("Bootstrap");
+    expect(rootNode.progressTriggers).toEqual([]);
+    expect(rootNode.startedTriggers).toEqual([]);
   });
 });
 

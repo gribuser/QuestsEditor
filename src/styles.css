@@ -52,6 +52,58 @@ body,
   border-color: #60a5fa;
 }
 
+.add-quest-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  font-size: 12.5px;
+}
+
+.add-quest-dialog {
+  width: 520px;
+  max-width: min(560px, 92vw);
+}
+
+.add-quest-field {
+  margin-bottom: 12px;
+}
+
+.add-quest-field .field-label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.add-quest-field .text-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+}
+
+select.add-quest-file-select {
+  background: #1b2029;
+  color: #e5e7eb;
+  border: 1px solid #3f4756;
+  border-radius: 4px;
+  min-height: 32px;
+}
+
+.add-quest-note {
+  color: #9aa3b2;
+  font-size: 12px;
+  margin: 4px 0 8px;
+  white-space: normal;
+  max-height: none;
+}
+
+.add-quest-error {
+  margin-bottom: 8px;
+  white-space: pre-line;
+}
+
 .toolbar-divider {
   width: 1px;
   height: 22px;
@@ -455,18 +507,102 @@ button:hover {
   font-family: Consolas, monospace;
 }
 
-.text-input.portrait-input {
-  width: 34px;
-  min-width: 34px;
-  max-width: 34px;
-  flex: 0 0 34px;
-  padding: 2px 6px;
+.portrait-rep-sep {
+  color: #8b93a3;
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.portrait-select {
+  position: relative;
+  display: inline-block;
+}
+
+.portrait-select-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 82px;
+  height: 26px;
+  padding: 1px 6px;
+  background: #1b2029;
+  color: #d7dce6;
+  border: 1px solid #2d3543;
+  border-radius: 4px;
   font-family: Consolas, "Courier New", monospace;
   font-size: 12px;
-  line-height: normal;
-  border-radius: 4px;
-  text-align: center;
+  line-height: 1.2;
+  cursor: pointer;
 }
+
+.portrait-select-btn:hover {
+  border-color: #495263;
+}
+
+.portrait-select-btn.invalid {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.12);
+  color: #f87171;
+}
+
+.portrait-select-label {
+  font-family: Consolas, "Courier New", monospace;
+}
+
+.portrait-select-caret {
+  margin-left: auto;
+  font-size: 10px;
+  color: #9ca3af;
+}
+
+.portrait-thumb {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+  flex: 0 0 20px;
+}
+
+.portrait-select-menu {
+  position: absolute;
+  top: calc(100% + 3px);
+  left: 0;
+  min-width: 112px;
+  max-height: 230px;
+  overflow-y: auto;
+  background: #1b2029;
+  border: 1px solid #3f4756;
+  border-radius: 5px;
+  padding: 3px;
+  z-index: 3000;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+}
+
+.portrait-select-menu[hidden] {
+  display: none;
+}
+
+.portrait-select-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 7px;
+  border-radius: 3px;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 12px;
+  color: #d7dce6;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.portrait-select-option:hover {
+  background: #2b3342;
+}
+
+.portrait-select-option.selected {
+  background: rgba(59, 130, 246, 0.22);
+}
+
+
 
 .text-input.invalid {
   border-color: #ef4444;
@@ -577,6 +713,24 @@ button:hover {
 
 .quest-card:hover {
   border-color: #60a5fa;
+}
+
+.quest-card.root-card,
+.quest-card.root-card:hover {
+  background: #20242d;
+  border: 1.5px dashed #475569;
+  cursor: default;
+}
+
+.quest-card.root-card .card-name {
+  color: #94a3b8;
+}
+
+.card-root-note {
+  font-size: 11.5px;
+  color: #64748b;
+  font-style: italic;
+  margin-top: 2px;
 }
 
 .quest-card.selected {
@@ -1095,10 +1249,38 @@ button:hover {
   flex-shrink: 0;
 }
 
-.card-loc-missing {
+.card-bottom-marks {
   position: absolute;
   right: 6px;
   bottom: 5px;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.card-error-stars {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.quest-error-star {
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.2;
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  border-radius: 3px;
+  padding: 0 4px;
+  cursor: help;
+  pointer-events: auto;
+}
+
+.card-loc-missing {
   display: flex;
   justify-content: flex-end;
   align-items: center;

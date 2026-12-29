@@ -11,17 +11,27 @@ import {
   isStageDraftDirty,
   makeEmptyStageInfo,
   parseFlagsInput,
+  parseOptionalInt,
   removeTableFieldPatch,
+  isValidPortraitDraft,
   validateStageDraft,
 } from "../lua/fieldPatches";
+import { extractQuestsFromLua } from "../lua/parseQuests";
+import {
+  buildInitialQuestAssignmentLua,
+  defaultQuestTokenBase,
+  serializeNewQuestAssignmentLua,
+  type NewQuestStageLuaInput,
+} from "../lua/newQuestTemplate";
 import type { StageDraftValues } from "../lua/fieldPatches";
-import type { LoadedFile, QuestDefinition, TextPatch } from "../lua/types";
+import type { LoadedFile, QuestDefinition, QuestStageInfo, TextPatch } from "../lua/types";
 import { quoteLuaString } from "../lua/patch";
 import { buildCsvPatches } from "../data/csv";
 import { buildPoPatches, type PoLanguageSource } from "../po/poFile";
 import { buildCatalogIndex, type CatalogIndex, type CatalogItem } from "../triggers/triggerCatalog";
 import {
   defaultSectionDraftFromInfo,
+  serializeTriggerSectionLua,
   triggerSectionDraftEqual,
   type TriggerSectionDraft,
   validateTriggerSectionDraft,
@@ -51,6 +61,9 @@ interface SessionSnapshot {
   csvOverrides: Map<string, string>;
   poOverrides: Map<string, Map<string, string>>;
   sectionTriggerDrafts: Map<string, { StartedOn: TriggerSectionDraft; ProgressOn: TriggerSectionDraft }>;
+  addedQuests: Map<string, QuestDefinition>;
+  addedQuestFiles: Map<string, LoadedFile>;
+  questNames: string[];
 }
 
 function defaultStageDrafts(quest: QuestDefinition, catalogIdx: CatalogIndex): StageDraftValues[] {
@@ -62,7 +75,9 @@ function defaultStageDrafts(quest: QuestDefinition, catalogIdx: CatalogIndex): S
       origIndex: idx,
       present: true,
       tokenText: d.token ?? "",
-      portraitText: d.portraitZ ? String(d.portraitZ.value) : "0",
+      portraitText: d.portraitZ ? String(d.portraitZ.value) : "",
+      portraitSetText: d.portraitIconset ? String(d.portraitIconset.value) : "5",
+      portraitXText: d.portraitX ? String(d.portraitX.value) : "0",
     })),
     marker3dText: formatInt(stage.marker3d ? stage.marker3d.value : null),
     iconXText: formatInt(stage.questIcon ? stage.questIcon.x : null),
@@ -93,7 +108,14 @@ function stageDraftsEqual(a: StageDraftValues, b: StageDraftValues, includeProgr
   for (let i = 0; i < a.dialogue.length; i++) {
     const da = a.dialogue[i];
     const db = b.dialogue[i];
-    if (da.origIndex !== db.origIndex || da.present !== db.present || da.tokenText !== db.tokenText || da.portraitText !== db.portraitText) {
+    if (
+      da.origIndex !== db.origIndex ||
+      da.present !== db.present ||
+      da.tokenText !== db.tokenText ||
+      da.portraitText !== db.portraitText ||
+      da.portraitSetText !== db.portraitSetText ||
+      da.portraitXText !== db.portraitXText
+    ) {
       return false;
     }
   }
@@ -159,7 +181,7 @@ export class DraftSession {
     triggerOptions: { catalog?: CatalogItem[]; questNames?: string[]; files?: LoadedFile[] } = {},
   ) {
     this.catalogIdx = buildCatalogIndex(triggerOptions.catalog ?? []);
-    this.questNameSet = new Set(triggerOptions.questNames ?? []);
+    this.questNameSet = new Set(["Bootstrap", ...(triggerOptions.questNames ?? [])]);
     for (const f of triggerOptions.files ?? []) {
       this.filesBySourcePath.set(f.path, f);
     }
@@ -276,6 +298,152 @@ export class DraftSession {
   private removedStageIndices = new Map<string, Set<number>>();
 
   private addedStageDrafts = new Map<string, StageDraftValues[]>();
+  private addedQuests = new Map<string, QuestDefinition>();
+  private addedQuestFiles = new Map<string, LoadedFile>();
+  private lastSavedAddedQuestIds = new Set<string>();
+
+  getAddedQuestDefinitions(): QuestDefinition[] {
+    return [...this.addedQuests.values()];
+  }
+
+  isAddedQuestId(id: string): boolean {
+    return this.addedQuests.has(id);
+  }
+
+  getAllSourceFiles(files: readonly LoadedFile[]): LoadedFile[] {
+    const out = [...files];
+    for (const f of this.addedQuestFiles.values()) {
+      if (!out.some((x) => x.path === f.path)) {
+        out.push(f);
+      }
+    }
+    return out;
+  }
+
+  getCsvSnapshot(): Map<string, string> {
+    const m = new Map(this.csvOriginal);
+    for (const k of this.csvOverrides.keys()) {
+      m.set(k, this.getCsvText(k));
+    }
+    return m;
+  }
+
+  createQuestDraft(opts: {
+    id: string;
+    targetFile: LoadedFile;
+    isNewFile: boolean;
+    startedOnQuestId: string | null;
+  }): QuestDefinition {
+    this.checkpoint();
+    const id = opts.id.trim();
+    const hasToken = (t: string) =>
+      this.csvOriginal.has(t) || this.csvOverrides.has(t) || this.lastSavedCsvTexts.has(t);
+    const uniq = (t: string) => {
+      let candidate = t;
+      let n = 1;
+      while (hasToken(candidate)) {
+        candidate = `${t}_${n++}`;
+      }
+      return candidate;
+    };
+    const base = defaultQuestTokenBase(id);
+    const titleToken = uniq(`${base}_Title`);
+    const hintToken = uniq(`${base}_Hint`);
+    const replicaToken = uniq(`${base}_Leto_0`);
+    const lineEnd =
+      opts.targetFile.text.length === 0
+        ? "\r\n"
+        : opts.targetFile.text.includes("\r\n")
+          ? "\r\n"
+          : "\n";
+
+    const initialLua = buildInitialQuestAssignmentLua({
+      id,
+      startedOnQuestId: opts.startedOnQuestId,
+      titleToken,
+      hintToken,
+      replicaToken,
+      lineEnd,
+    });
+    const parseFile: LoadedFile = { ...opts.targetFile, text: initialLua };
+    const quest = extractQuestsFromLua(parseFile).find((q) => q.id === id);
+    if (!quest) {
+      throw new Error(`Failed to parse generated quest block for ${id}`);
+    }
+
+    this.addedQuests.set(id, quest);
+    this.questNameSet.add(id);
+    if (opts.isNewFile) {
+      this.addedQuestFiles.set(opts.targetFile.path, { ...opts.targetFile, text: "", hash: "" });
+    }
+    this.setCsvText(titleToken, id);
+    this.lastInputKey = null;
+    return quest;
+  }
+
+  private addedQuestOrderedStageDrafts(quest: QuestDefinition): Array<{ draft: StageDraftValues; stage: QuestStageInfo }> {
+    const drafts = this.getStageDrafts(quest);
+    const out: Array<{ draft: StageDraftValues; stage: QuestStageInfo }> = [];
+    quest.stages.forEach((stage, i) => {
+      if (!this.isStageRemoved(quest, stage.index) && drafts[i]) {
+        out.push({ draft: drafts[i], stage });
+      }
+    });
+    for (const d of this.getAddedStageDrafts(quest)) {
+      out.push({ draft: d, stage: makeEmptyStageInfo(quest.stages.length + out.length) });
+    }
+    return out;
+  }
+
+  private serializeAddedQuestLua(quest: QuestDefinition, lineEnd: string): string {
+    const sec = this.getTriggerSections(quest);
+    const ordered = this.addedQuestOrderedStageDrafts(quest);
+    const numParams = this.getDerivedNumParams(quest);
+    const nonEmptySection = (d: TriggerSectionDraft) =>
+      d.filters.some((f) => f.present) || d.delayText.trim() !== "" || d.checkModeAnd;
+
+    const stages: NewQuestStageLuaInput[] = ordered.map((entry, idx) => {
+      const d = entry.draft;
+      const ix = parseOptionalInt(d.iconXText);
+      const iy = parseOptionalInt(d.iconYText);
+      const mk = parseOptionalInt(d.marker3dText);
+      return {
+        isFirst: idx === 0,
+        hintPresent: d.hintPresent,
+        hintToken: d.hintTokenText,
+        numParams,
+        iconX: typeof ix === "number" ? ix : null,
+        iconY: typeof iy === "number" ? iy : null,
+        marker3d: typeof mk === "number" ? mk : null,
+        flags: parseFlagsInput(d.riseStateFlagsText) ?? [],
+        progressOnLua:
+          idx !== 0 && nonEmptySection(d.progressOnTrigger)
+            ? serializeTriggerSectionLua(d.progressOnTrigger, "\t\t\t\t", lineEnd, this.catalogIdx)
+            : null,
+        replicas: d.dialogue
+          .filter((r) => r.present && isValidPortraitDraft(r) && r.tokenText.trim() !== "")
+          .map((r) => ({
+            token: r.tokenText,
+            set: Number(r.portraitSetText.trim()),
+            x: Number(r.portraitXText.trim()),
+            y: Number(r.portraitText.trim()),
+          })),
+      };
+    });
+
+    return serializeNewQuestAssignmentLua({
+      id: quest.id,
+      titleToken: this.getTitleTokenDraft(quest),
+      startedOnLua: nonEmptySection(sec.StartedOn)
+        ? serializeTriggerSectionLua(sec.StartedOn, "\t", lineEnd, this.catalogIdx)
+        : null,
+      progressOnLua: nonEmptySection(sec.ProgressOn)
+        ? serializeTriggerSectionLua(sec.ProgressOn, "\t", lineEnd, this.catalogIdx)
+        : null,
+      stages,
+      lineEnd,
+    });
+  }
 
   getAddedStageDrafts(quest: QuestDefinition): StageDraftValues[] {
     let list = this.addedStageDrafts.get(quest.id);
@@ -501,13 +669,15 @@ export class DraftSession {
   addReplicaDraftToStage(stageDraft: StageDraftValues, quest: QuestDefinition): void {
     const presentList = stageDraft.dialogue.filter((d) => d.present);
     const last = presentList[presentList.length - 1];
-    const portraitDefault =
-      last && /^-?\d+$/.test(last.portraitText.trim()) ? last.portraitText.trim() : "0";
+    const portraitSetDefault =
+      last && /^-?\d+$/.test(last.portraitSetText.trim()) ? last.portraitSetText.trim() : "5";
     stageDraft.dialogue.push({
       origIndex: null,
       present: true,
       tokenText: this.generateDefaultReplicaToken(stageDraft, quest),
-      portraitText: portraitDefault,
+      portraitText: "",
+      portraitSetText: portraitSetDefault,
+      portraitXText: "0",
     });
   }
 
@@ -557,6 +727,9 @@ export class DraftSession {
   }
 
   isQuestDirty(quest: QuestDefinition): boolean {
+    if (this.addedQuests.has(quest.id) && !this.lastSavedAddedQuestIds.has(quest.id)) {
+      return true;
+    }
     this.ensureLastSavedFor(quest);
     const savedRemoved = this.lastSavedRemovedIndices.get(quest.id)!;
     if (!stringSetEqual(this.removedStageIndices.get(quest.id) ?? new Set(), savedRemoved)) {
@@ -614,6 +787,9 @@ export class DraftSession {
       csvOverrides: structuredClone(this.csvOverrides),
       poOverrides: structuredClone(this.poOverrides),
       sectionTriggerDrafts: structuredClone(this.sectionTriggerDrafts),
+      addedQuests: structuredClone(this.addedQuests),
+      addedQuestFiles: structuredClone(this.addedQuestFiles),
+      questNames: [...this.questNameSet],
     };
   }
 
@@ -625,6 +801,12 @@ export class DraftSession {
     this.csvOverrides = structuredClone(snap.csvOverrides);
     this.poOverrides = structuredClone(snap.poOverrides);
     this.sectionTriggerDrafts = structuredClone(snap.sectionTriggerDrafts);
+    this.addedQuests = structuredClone(snap.addedQuests);
+    this.addedQuestFiles = structuredClone(snap.addedQuestFiles);
+    this.questNameSet.clear();
+    for (const n of snap.questNames) {
+      this.questNameSet.add(n);
+    }
     this.lastInputKey = null;
   }
 
@@ -679,6 +861,13 @@ export class DraftSession {
       const h = hashesByAbsPath[csvFile.absPath];
       if (h) csvFile.hash = h;
     }
+    for (const f of this.addedQuestFiles.values()) {
+      const h = hashesByAbsPath[f.absPath];
+      if (h) f.hash = h;
+    }
+    for (const id of this.addedQuests.keys()) {
+      this.lastSavedAddedQuestIds.add(id);
+    }
     for (const src of this.poSources.values()) {
       const h = hashesByAbsPath[src.file.absPath];
       if (h) src.file.hash = h;
@@ -719,14 +908,22 @@ export class DraftSession {
 
   buildSavePlan(quests: readonly QuestDefinition[], files: readonly LoadedFile[], csvFile: LoadedFile | null): SavePlan {
     const errors: string[] = [];
-    const filesByPath = new Map(files.map((f) => [f.path, f]));
+    const allFiles = this.getAllSourceFiles(files);
+    const filesByPath = new Map(allFiles.map((f) => [f.path, f]));
     const luaPatches = new Map<string, TextPatch[]>();
-    for (const f of files) {
+    for (const f of allFiles) {
       luaPatches.set(f.path, []);
     }
-    const dirtyQuestIds = this.dirtyQuestIds(quests);
+    const effectiveQuests = [
+      ...quests.filter((q) => !this.addedQuests.has(q.id)),
+      ...this.addedQuests.values(),
+    ];
+    const dirtyQuestIds = this.dirtyQuestIds(effectiveQuests);
 
-    for (const quest of quests) {
+    for (const quest of effectiveQuests) {
+      if (this.addedQuests.has(quest.id)) {
+        continue;
+      }
       if (!this.questDiffersFromBaseline(quest)) {
         continue;
       }
@@ -831,6 +1028,66 @@ export class DraftSession {
       luaPatches.set(file.path, existing);
     }
 
+    const nonEmptySection = (d: TriggerSectionDraft) =>
+      d.filters.some((f) => f.present) || d.delayText.trim() !== "" || d.checkModeAnd;
+    const addedByFile = new Map<string, QuestDefinition[]>();
+    for (const q of this.addedQuests.values()) {
+      const list = addedByFile.get(q.sourcePath) ?? [];
+      list.push(q);
+      addedByFile.set(q.sourcePath, list);
+    }
+    for (const [filePath, qList] of addedByFile) {
+      const file = filesByPath.get(filePath);
+      if (!file) {
+        errors.push(`New quest target file ${filePath} not found`);
+        continue;
+      }
+      const lineEnd =
+        file.text.length === 0
+          ? "\r\n"
+          : file.text.includes("\r\n")
+            ? "\r\n"
+            : "\n";
+      const blocks: string[] = [];
+      for (const q of qList) {
+        const perQuestErrors: string[] = [];
+        const titleToken = this.getTitleTokenDraft(q).trim();
+        if (titleToken === "") {
+          perQuestErrors.push(`${q.id}: Title TextToken must not be empty`);
+        }
+        const ordered = this.addedQuestOrderedStageDrafts(q);
+        ordered.forEach((entry, idx) => {
+          const label = `${q.id} → Stages[${idx + 1}]`;
+          perQuestErrors.push(...validateStageDraft(entry.stage, entry.draft, label).errors);
+          if (idx === 0 && entry.draft.dialogue.filter((x) => x.present).length === 0) {
+            perQuestErrors.push(`${q.id}: First stage must have at least one replica (add a replica to the first stage before saving)`);
+          }
+          if (idx !== 0 && nonEmptySection(entry.draft.progressOnTrigger)) {
+            perQuestErrors.push(...validateTriggerSectionDraft(`${label} → ProgressOn`, entry.draft.progressOnTrigger, this.getTriggerValidationContext()));
+          }
+        });
+        const sec = this.getTriggerSections(q);
+        for (const secName of ["StartedOn", "ProgressOn"] as const) {
+          if (nonEmptySection(sec[secName])) {
+            perQuestErrors.push(...validateTriggerSectionDraft(`${q.id} → ${secName}`, sec[secName], this.getTriggerValidationContext()));
+          }
+        }
+        if (perQuestErrors.length > 0) {
+          errors.push(...perQuestErrors);
+        }
+        blocks.push(this.serializeAddedQuestLua(q, lineEnd));
+      }
+      const insertText =
+        file.text.length === 0
+          ? blocks.join(lineEnd + lineEnd) + lineEnd
+          : (file.text.endsWith("\n") ? lineEnd : lineEnd + lineEnd) +
+            blocks.join(lineEnd + lineEnd) +
+            lineEnd;
+      const existingPatches = luaPatches.get(file.path) ?? [];
+      existingPatches.push({ span: { start: file.text.length, end: file.text.length }, text: insertText });
+      luaPatches.set(file.path, existingPatches);
+    }
+
     let csvPatches: TextPatch[] = [];
     const effectiveCsvChanges = new Map(this.csvOverrides);
     const anchorsByToken = new Map<string, string[]>();
@@ -838,8 +1095,8 @@ export class DraftSession {
     const cleanList = (list: Array<string | null | undefined>): string[] =>
       list.filter((x): x is string => !!x);
 
-    for (const q of quests) {
-      if (!this.questDiffersFromBaseline(q)) {
+    for (const q of effectiveQuests) {
+      if (!this.addedQuests.has(q.id) && !this.questDiffersFromBaseline(q)) {
         continue;
       }
       const origTokens = cleanList([
