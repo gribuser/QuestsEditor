@@ -414,16 +414,6 @@ canvas.setDetailsPanelWidth(settings.detailsPanelWidth);
 
 window.addEventListener("pagehide", () => canvas.flushViewChange());
 window.addEventListener("beforeunload", () => canvas.flushViewChange());
-try {
-  void getCurrentWindow()
-    .onCloseRequested(() => {
-      canvas.flushViewChange();
-      productionView.flushSaveView();
-    })
-    .catch(() => {});
-} catch {
-  // Event API unavailable (e.g. mocked environment)
-}
 
 const details = new DetailsPanelView(
   canvas.getDetailsElement(),
